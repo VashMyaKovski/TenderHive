@@ -40,6 +40,7 @@ SETTINGS = {
     "max_retries": 2,
     "retry_delay_seconds": 0.001,
     "max_completion_tokens": 256,
+    "reasoning_effort": None,
     "redis_url": "redis://localhost:6379/0",
     "postgres_dsn": "postgresql://modelgw:local-test@localhost/modelgw",
     "masking_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -68,6 +69,7 @@ OPENROUTER_SETTINGS = {
     "OPENROUTER_BASE_URL": "https://openrouter.ai/api/v1/",
     "OPENROUTER_MODEL_TEST": "test/chat",
     "OPENROUTER_EMBEDDING_MODEL": "test/embedding",
+    "reasoning_effort": "low",
 }
 
 
@@ -126,6 +128,7 @@ async def client_for(
                 256,
                 settings.embedding_input_type,
                 request_json_output=False,
+                reasoning_effort=None,
             ),
             cache,
             journal if journal is not None else MemoryJournal(),
@@ -142,6 +145,32 @@ async def client_for(
             transport=httpx.ASGITransport(app=app), base_url="http://gateway.invalid"
         ) as client:
             yield client
+
+
+async def test_structured_provider_receives_the_validated_output_schema() -> None:
+    def upstream(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        system = payload["messages"][0]["content"]
+        assert '"maxLength": 200' in system
+        assert '"maxLength": 50' in system
+        assert '"StructuredAnswer"' in system
+        return completion({"kind": "legal_review", "confidence": 0.9, "items": []})
+
+    async with httpx.AsyncClient(
+        base_url="http://provider", transport=httpx.MockTransport(upstream)
+    ) as client:
+        provider = OpenAICompatibleProvider(
+            client, 1, 0, 0.01, 8192, None, request_json_output=True, reasoning_effort="none"
+        )
+        await provider.infer(
+            ModelCall(
+                task="legal_review",
+                model="test/model",
+                prompt="Review clauses",
+                texts=("A supplied clause",),
+                image_url=None,
+            )
+        )
 
 
 def body(task: str, context: Sequence[object]) -> dict[str, object]:
@@ -364,12 +393,14 @@ async def test_openrouter_lifespan_uses_distinct_cache_and_sends_only_masked_con
         "Bearer synthetic-secret",
     )
     assert "response_format" not in nvidia_chat[3]
+    assert "reasoning" not in nvidia_chat[3]
     assert openrouter_chat[:3] == (
         "openrouter.ai",
         "/api/v1/chat/completions",
         "Bearer synthetic-openrouter-secret",
     )
     assert openrouter_chat[3]["response_format"] == {"type": "json_object"}
+    assert openrouter_chat[3]["reasoning"] == {"effort": "low"}
     assert openrouter_embeddings[:3] == (
         "openrouter.ai",
         "/api/v1/embeddings",
@@ -752,7 +783,7 @@ async def test_timeout_covers_the_entire_attempt() -> None:
         transport=httpx.MockTransport(upstream), base_url="https://nvidia.invalid"
     ) as client:
         provider = OpenAICompatibleProvider(
-            client, 0.01, 0, 0.001, 256, None, request_json_output=False
+            client, 0.01, 0, 0.001, 256, None, request_json_output=False, reasoning_effort=None
         )
         with pytest.raises(GatewayError) as exc:
             await provider.infer(ModelCall("document_draft", "test/chat", "JSON", ("text",), None))

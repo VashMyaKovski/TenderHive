@@ -6,9 +6,15 @@ from typing import Literal
 from uuid import UUID
 
 import httpx
-from pydantic import HttpUrl, ValidationError
+from pydantic import Field, HttpUrl, ValidationError
 
-from contracts.docintel_v1 import ExtractionWarning, ExtractResponse, NumberValue, TableRow
+from contracts.docintel_v1 import (
+    ExtractionWarning,
+    ExtractResponse,
+    NumberValue,
+    TableRow,
+    TextBlock,
+)
 from contracts.models import Contract, Requirement
 from tender_orchestrator.workbench_inputs import ExtractionConfirmation, Upload
 
@@ -20,6 +26,7 @@ class ExtractionReview(Contract):
     numbers: list[NumberValue]
     table_rows: list[TableRow]
     issues: list[ExtractionWarning]
+    text_blocks: list[TextBlock] = Field(default_factory=list)
 
 
 def _failure(status: Literal["REJECTED", "FAILED"], message: str) -> ExtractionReview:
@@ -55,6 +62,7 @@ async def extract(
                 item.source for item in [*result.requirements, *result.numbers, *result.table.rows]
             ]
             sources.extend(issue.source for issue in result.warnings if issue.source is not None)
+            sources.extend(block.source for block in result.text_blocks)
             if (
                 result.job_id != job_id
                 or result.trace_id != trace_id
@@ -111,6 +119,7 @@ async def extract(
         numbers=[number for result in results for number in result.numbers],
         table_rows=[row for result in results for row in result.table.rows],
         issues=issues,
+        text_blocks=[block for result in results for block in result.text_blocks],
     )
 
 

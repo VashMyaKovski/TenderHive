@@ -147,6 +147,7 @@ def create_app(settings: Settings) -> FastAPI:
                     settings.max_completion_tokens,
                     embedding_input_type,
                     request_json_output=settings.provider == "openrouter",
+                    reasoning_effort=settings.reasoning_effort,
                 )
             if settings.otlp_endpoint is not None:
                 provider = tracer_provider(
@@ -166,7 +167,7 @@ def create_app(settings: Settings) -> FastAPI:
                     confidence_floor=settings.confidence_floor,
                     cache_namespace=(
                         f"{settings.provider}|{base_url}|{embedding_input_type}"
-                        f"|{settings.max_completion_tokens}"
+                        f"|{settings.max_completion_tokens}|{settings.reasoning_effort}"
                     ),
                 )
             }

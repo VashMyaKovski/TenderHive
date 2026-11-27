@@ -119,7 +119,12 @@ class WorkbenchStore:
                 ON CONFLICT (run_id) DO UPDATE
                 SET pending = EXCLUDED.pending, snapshot = EXCLUDED.snapshot
                 """,
-                (run.id, run.created_at, run.pending, Jsonb(_json_safe(state.model_dump(mode="json")))),
+                (
+                    run.id,
+                    run.created_at,
+                    run.pending,
+                    Jsonb(_json_safe(state.model_dump(mode="json"))),
+                ),
             )
 
     async def get(self, run_id: UUID) -> Run | None:

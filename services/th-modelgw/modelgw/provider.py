@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from typing import Literal
 
@@ -7,7 +8,7 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from modelgw.application import ModelCall
 from modelgw.errors import Failure, GatewayError
-from modelgw.schemas import EmbeddingVector
+from modelgw.schemas import EmbeddingVector, StructuredAnswer
 
 
 class _Message(BaseModel):
@@ -48,6 +49,7 @@ class OpenAICompatibleProvider:
         max_completion_tokens: int,
         embedding_input_type: Literal["query", "passage"] | None,
         request_json_output: bool,
+        reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None,
     ) -> None:
         self._client = client
         self._timeout = timeout
@@ -56,6 +58,7 @@ class OpenAICompatibleProvider:
         self._max_completion_tokens = max_completion_tokens
         self._embedding_input_type = embedding_input_type
         self._request_json_output = request_json_output
+        self._reasoning_effort = reasoning_effort
 
     async def infer(self, call: ModelCall) -> tuple[str, JsonValue]:
         if call.task == "embeddings":
@@ -75,8 +78,15 @@ class OpenAICompatibleProvider:
         user_parts: list[JsonValue] = [{"type": "text", "text": evidence}]
         if call.image_url is not None:
             user_parts.append({"type": "image_url", "image_url": {"url": call.image_url}})
+        prompt = call.prompt
+        if call.task not in {"risk_assessment", "vision", "document_draft", "embeddings"}:
+            prompt = (
+                (prompt or "")
+                + "\nThe response must satisfy this JSON schema: "
+                + json.dumps(StructuredAnswer.model_json_schema(), ensure_ascii=False)
+            )
         messages: list[JsonValue] = [
-            {"role": "system", "content": call.prompt},
+            {"role": "system", "content": prompt},
             {"role": "user", "content": user_parts if call.image_url else evidence},
         ]
         payload = {
@@ -87,6 +97,8 @@ class OpenAICompatibleProvider:
         }
         if self._request_json_output:
             payload["response_format"] = {"type": "json_object"}
+            if self._reasoning_effort is not None:
+                payload["reasoning"] = {"effort": self._reasoning_effort}
         response = await self._post("chat/completions", payload)
         return self._completion(response)
 
@@ -122,6 +134,10 @@ class OpenAICompatibleProvider:
         try:
             result = _Completion.model_validate_json(response)
             if len(result.choices) != 1 or result.choices[0].finish_reason != "stop":
+                _LOG.warning(
+                    "model_completion finish_reasons=%s",
+                    [choice.finish_reason for choice in result.choices],
+                )
                 raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE)
             return result.model, _json_object(result.choices[0].message.content)
         except ValidationError:

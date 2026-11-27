@@ -29,6 +29,15 @@ JOB = {
     ],
     "profile_ref": "profile-1",
     "trace_id": TRACE_ID,
+    "lot": None,
+    "document_categories": {},
+    "own_stock_absent": False,
+    "questions": [],
+    "verification": [],
+    "preliminary": False,
+    "price_options": [],
+    "no_final_approval": False,
+    "skip_reviews": False,
 }
 
 RESULT = {
@@ -52,6 +61,9 @@ RESULT = {
     "explanation": {"steps": [], "rule_trace": [], "source_refs": ["specification.pdf"]},
     "artifacts": [],
     "stop_reasons": ["FINAL_APPROVAL"],
+    "lot_id": None,
+    "preliminary": False,
+    "price_options": [],
 }
 
 DECISION = {

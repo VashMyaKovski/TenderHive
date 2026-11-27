@@ -11,13 +11,105 @@ from a2a.types.a2a_pb2 import Task, TaskState
 from docx import Document
 from pypdf import PdfReader
 
-from contracts.agent_task import AgentResult, AgentRole
+from contracts.agent_task import AgentResult, AgentRole, EvidenceItem, LegalAgentTask
 from contracts.models import Artifact
 from tender_agents.artifacts import MIME_TYPES
 from tender_agents.demo import send
+from tender_agents.gateway import ModelGateway
+from tender_agents.roles import analyze
 from tests.test_a2a import ORIGIN, TEST_ARTIFACT_TOKEN, MemoryLedger, agent
 
 _SOURCE = {"url": "https://example.invalid/tenders/9", "locator": "Schedule A, row 2"}
+
+
+async def test_structured_sources_are_remapped_and_low_confidence_has_specific_question() -> None:
+    payload = build_task(
+        "legal",
+        {
+            "evidence": [
+                {"source_id": 10, "text": "Payment clause", "category": "tender", "page": 3},
+                {"source_id": 20, "text": "Approved rule", "category": "legal"},
+            ]
+        },
+    )
+    task = LegalAgentTask.model_validate(payload)
+
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "job_id": str(task.job_id),
+                "trace_id": str(task.trace_id),
+                "prompt_version": "v1",
+                "model_version": "fixture/model",
+                "confidence": 0.9,
+                "masked": True,
+                "cached": False,
+                "answer": {
+                    "kind": "legal_review",
+                    "confidence": 0.9,
+                    "summary": "Check payment",
+                    "items": [
+                        {"source_id": 1, "confidence": 0.4, "text": "Условие оплаты неоднозначно."}
+                    ],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://gateway", transport=httpx.MockTransport(response)
+    ) as client:
+        result = await analyze(task, ModelGateway(client, 5))
+    assert result.status == "NEEDS_REVIEW"
+    items = result.result["items"]
+    assert isinstance(items, list) and isinstance(items[0], dict)
+    assert items[0]["source_id"] == 10
+    questions = result.result["questions"]
+    assert isinstance(questions, list) and isinstance(questions[0], dict)
+    question = questions[0]
+    assert question["audience"] == "LAWYER" and question["source_ids"] == [10]
+    assert "Условие оплаты" in str(question["question"])
+    source = result.evidence[0]["source"]
+    assert isinstance(source, dict) and source["text"] == "Payment clause"
+
+
+async def test_question_sources_are_remapped_separately_from_findings() -> None:
+    job_id, trace_id = uuid4(), uuid4()
+    evidence = [EvidenceItem(source_id=30, text="A clause", category="tender")]
+
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "job_id": str(job_id),
+                "trace_id": str(trace_id),
+                "prompt_version": "v1",
+                "model_version": "fixture/model",
+                "confidence": 0.5,
+                "masked": True,
+                "cached": False,
+                "answer": {
+                    "kind": "legal_review",
+                    "confidence": 0.5,
+                    "questions": [
+                        {
+                            "audience": "LAWYER",
+                            "question": "Какой срок оплаты?",
+                            "reason": "Срок отсутствует.",
+                            "source_ids": [1],
+                        }
+                    ],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://gateway", transport=httpx.MockTransport(response)
+    ) as client:
+        result = await ModelGateway(client, 5).invoke_structured(
+            "legal_review", job_id, trace_id, "v1", evidence
+        )
+    assert result.answer.questions[0].source_ids == [30]
 
 
 def _gateway_unexpected(_: httpx.Request) -> httpx.Response:
@@ -281,3 +373,93 @@ async def test_document_requires_trusted_final_approval_and_renders_valid_files(
         client.headers.clear()
         blocked = await client.get(ORIGIN + Artifact.model_validate(references[0]).file_path)
         assert blocked.status_code == 401
+
+
+async def test_document_question_preserves_explanation_and_produces_no_files() -> None:
+    payload = document_task()
+    original = payload["input"]
+    assert isinstance(original, dict)
+    payload["input"] = {
+        "solver_result": original["solver_result"],
+        "evidence": [
+            {"source_id": 8, "text": "Проверенный расчёт: 32 BYN.", "category": "normalization"}
+        ],
+    }
+
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "job_id": str(payload["job_id"]),
+                "trace_id": str(payload["trace_id"]),
+                "prompt_version": "v1",
+                "model_version": "fixture/model",
+                "confidence": 0.5,
+                "masked": True,
+                "cached": False,
+                "answer": {
+                    "kind": "report_narrative",
+                    "confidence": 0.5,
+                    "summary": "Нужно уточнение",
+                    "questions": [
+                        {
+                            "audience": "SPECIALIST",
+                            "question": "Уточните состав затрат.",
+                            "reason": "Неясно, включена ли доставка.",
+                            "source_ids": [1],
+                        }
+                    ],
+                },
+            },
+        )
+
+    async with agent(response, MemoryLedger()) as client:
+        client.headers["Authorization"] = f"Bearer {TEST_ARTIFACT_TOKEN}"
+        result = get_result(await send(client, ORIGIN, payload))
+    assert result.status == "NEEDS_REVIEW"
+    assert "artifacts" not in result.result
+    questions = result.result["questions"]
+    assert isinstance(questions, list) and isinstance(questions[0], dict)
+    assert questions[0]["reason"] == "Неясно, включена ли доставка."
+
+
+async def test_mvp_document_renders_pdf_and_xlsx_without_final_approval() -> None:
+    payload = document_task()
+    original = payload["input"]
+    assert isinstance(original, dict)
+    payload["input"] = {
+        "solver_result": original["solver_result"],
+        "evidence": [
+            {"source_id": 5, "text": "Затраты 32 BYN, цена 40 BYN.", "category": "normalization"}
+        ],
+    }
+    narrative = "Проверенные затраты составляют 32 BYN, цена предложения 40 BYN."
+
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "job_id": str(payload["job_id"]),
+                "trace_id": str(payload["trace_id"]),
+                "prompt_version": "v1",
+                "model_version": "fixture/model",
+                "confidence": 0.95,
+                "masked": True,
+                "cached": False,
+                "answer": {"kind": "report_narrative", "confidence": 0.95, "narrative": narrative},
+            },
+        )
+
+    async with agent(response, MemoryLedger()) as client:
+        client.headers["Authorization"] = f"Bearer {TEST_ARTIFACT_TOKEN}"
+        result = get_result(await send(client, ORIGIN, payload))
+        assert result.status == "DONE" and result.result["narrative"] == narrative
+        references = result.result["artifacts"]
+        assert isinstance(references, list)
+        artifacts = [Artifact.model_validate(item) for item in references]
+        assert {item.kind for item in artifacts} == {"PDF", "XLSX"}
+        for artifact in artifacts:
+            downloaded = await client.get(ORIGIN + artifact.file_path)
+            assert sha256(downloaded.content).hexdigest() == artifact.checksum
+            if artifact.kind == "PDF":
+                assert "32 BYN" in PdfReader(BytesIO(downloaded.content)).pages[0].extract_text()

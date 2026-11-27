@@ -1,8 +1,8 @@
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 type Task = Literal[
     "risk_assessment",
@@ -71,13 +71,7 @@ class Knowledge(Contract):
 
 
 type ContextItem = Annotated[
-    PublicText
-    | SyntheticText
-    | SensitiveText
-    | EvidenceText
-    | PublicImage
-    | Penalty
-    | Knowledge,
+    PublicText | SyntheticText | SensitiveText | EvidenceText | PublicImage | Penalty | Knowledge,
     Field(discriminator="type"),
 ]
 
@@ -85,9 +79,18 @@ type ContextItem = Annotated[
 class InferenceRequest(Contract):
     job_id: UUID
     task: Task
-    context: Annotated[list[ContextItem], Field(min_length=1, max_length=12)]
+    context: Annotated[list[ContextItem], Field(min_length=1, max_length=24)]
     prompt_version: Identifier
     mask: Literal[True]
+
+    @model_validator(mode="after")
+    def validate_context_size(self) -> Self:
+        if (
+            self.task in {"risk_assessment", "document_draft", "embeddings", "vision"}
+            and len(self.context) > 12
+        ):
+            raise ValueError("legacy tasks accept at most 12 context fragments")
+        return self
 
 
 class InvokeRequest(InferenceRequest):
@@ -185,9 +188,7 @@ class StructuredAnswer(Contract):
     items: Annotated[list[StructuredItem], Field(max_length=300)] = Field(default_factory=list)
     questions: Annotated[list[QuestionAnswer], Field(max_length=50)] = Field(default_factory=list)
     summary: Annotated[str, StringConstraints(max_length=12000)] = ""
-    verdict: (
-        Literal["PARTICIPATE", "PARTICIPATE_WITH_CONDITIONS", "NOT_PARTICIPATE"] | None
-    ) = None
+    verdict: Literal["PARTICIPATE", "PARTICIPATE_WITH_CONDITIONS", "NOT_PARTICIPATE"] | None = None
     conditions: list[Annotated[str, StringConstraints(max_length=200)]] = Field(
         default_factory=list
     )

@@ -194,6 +194,9 @@ class Gateway:
                 call.prompt,
                 call.texts,
                 call.image_url,
+                StructuredAnswer.model_json_schema()
+                if call.task not in {"risk_assessment", "vision", "document_draft", "embeddings"}
+                else None,
             ],
             ensure_ascii=False,
             separators=(",", ":"),
@@ -221,13 +224,24 @@ class Gateway:
                     output = ModelRisk.model_validate(raw)
                 case "embeddings":
                     output = ModelEmbeddings.model_validate(raw)
-                case "requirement_extraction" | "legal_review" | "supply_matching" | "risk_review" | "report_narrative":
+                case (
+                    "requirement_extraction"
+                    | "legal_review"
+                    | "supply_matching"
+                    | "risk_review"
+                    | "report_narrative"
+                ):
                     output = StructuredAnswer.model_validate(raw)
                 case _:
                     output = ModelText.model_validate(raw)
             self._validate_output(call, output)
             reply = ModelReply(model_version=version, output=output)
-        except ValidationError:
+        except ValidationError as error:
+            _LOG.warning(
+                "model_schema task=%s errors=%s",
+                call.task,
+                error.errors(include_input=False, include_context=False),
+            )
             raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE) from None
         await self._cache.set(key, reply.model_dump_json())
         return reply, False
@@ -250,9 +264,7 @@ class Gateway:
                 ):
                     if (
                         structured.kind != call.task
-                        or any(
-                            item.source_id > len(call.texts) for item in structured.items
-                        )
+                        or any(item.source_id > len(call.texts) for item in structured.items)
                         or any(
                             any(source > len(call.texts) for source in question.source_ids)
                             for question in structured.questions
@@ -297,7 +309,13 @@ class Gateway:
                     kind=kind, text=output.text, human_reason=human_reason
                 ), output.confidence
             case (
-                ("requirement_extraction" | "legal_review" | "supply_matching" | "risk_review" | "report_narrative"),
+                (
+                    "requirement_extraction"
+                    | "legal_review"
+                    | "supply_matching"
+                    | "risk_review"
+                    | "report_narrative"
+                ),
                 StructuredAnswer() as output,
             ):
                 return output, output.confidence

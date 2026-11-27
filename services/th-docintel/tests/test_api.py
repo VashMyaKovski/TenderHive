@@ -41,6 +41,8 @@ def test_extract_endpoint_returns_sources_for_consumers(
     assert payload["requirements"][0]["value"] == "0.0015"
     assert payload["requirements"][0]["source"]["file_id"] == str(file_id)
     assert payload["requirements"][0]["source"]["page"] == 1
+    assert payload["text_blocks"][0]["text"] == "Penalty is 0.15 percent per day"
+    assert payload["text_blocks"][0]["source"] == payload["requirements"][0]["source"]
     assert payload["trace_id"] == str(trace_id)
     assert fake_core.last_trace_id == trace_id
 

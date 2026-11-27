@@ -42,6 +42,17 @@ def test_evidence_text_keeps_numbers_for_verification() -> None:
     assert "[REDACTED]" in prepared.texts[0]
 
 
+def test_structured_context_matches_agents_limit_and_preserves_legacy_limit() -> None:
+    fragments: list[dict[str, object]] = [
+        {"type": "evidence_text", "text": f"Fragment {index}"} for index in range(24)
+    ]
+    assert len(prepare_context(request_for("legal_review", fragments)).texts) == 24
+    with pytest.raises(ValidationError):
+        request_for("legal_review", [*fragments, fragments[0]])
+    with pytest.raises(ValidationError):
+        request_for("document_draft", fragments[:13])
+
+
 def test_masks_categories_and_omits_typed_private_fields() -> None:
     request = request_for(
         "document_draft",

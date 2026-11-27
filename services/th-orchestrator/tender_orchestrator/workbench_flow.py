@@ -120,6 +120,10 @@ class Run:
     def phase(self) -> str:
         if self.error is not None:
             return "failed"
+        if self.stage_errors:
+            return "agent_failed"
+        if any(item.get("status") == "OPEN" for item in self.questions):
+            return "awaiting_answers"
         if self.extraction_review is not None and not self.extraction_confirmed:
             if self.extraction_review.status in {"FAILED", "REJECTED"}:
                 return "extraction_failed"
@@ -172,13 +176,14 @@ class Run:
         return {
             "id": str(self.id),
             "title": self.title,
-            "status": "ERROR" if self.error else (view.job.status if view else "ACCEPTED"),
-            "phase": (
-                "awaiting_answers"
-                if self.report is not None
-                and any(item.get("status") == "OPEN" for item in self.questions)
-                else self.phase
+            "status": "ERROR"
+            if self.error or self.stage_errors
+            else (
+                "WAITING_HUMAN"
+                if self.phase == "awaiting_answers" and not self.is_running
+                else (view.job.status if view else "ACCEPTED")
             ),
+            "phase": self.phase,
             "trace_id": str(view.job.trace_id)
             if view and view.job.trace_id
             else str(uuid5(self.id, "trace")),
@@ -252,6 +257,19 @@ class Run:
                     "error": self.stage_errors.get(role),
                 }
                 for role, result in self.role_results.items()
+            ]
+            + [
+                {
+                    "role": role,
+                    "status": "FAILED",
+                    "result": {},
+                    "evidence": [],
+                    "model": None,
+                    "prompt_version": None,
+                    "error": error,
+                }
+                for role, error in self.stage_errors.items()
+                if role not in self.role_results
             ],
             "questions": [
                 {

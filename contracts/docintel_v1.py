@@ -71,6 +71,12 @@ class ExtractedTable(Contract):
     sum_check: bool | None
 
 
+class TextBlock(Contract):
+    text: Annotated[str, StringConstraints(min_length=1, max_length=12000)]
+    source: SourceReference
+    confidence: Confidence
+
+
 class ExtractionWarning(Contract):
     code: Literal[
         "LOW_OCR_CONFIDENCE",
@@ -91,6 +97,7 @@ class ExtractResponse(Contract):
     status_reason: str | None
     warnings: list[ExtractionWarning]
     trace_id: UUID
+    text_blocks: list[TextBlock] = Field(default_factory=list)
 
 
 class ErrorResponse(Contract):

@@ -13,6 +13,7 @@ from contracts.docintel_v1 import (
     NumberValue,
     RequirementKind,
     SourceReference,
+    TextBlock,
 )
 from tender_docintel.config import Settings
 from tender_docintel.document_reader import DocumentReader
@@ -183,6 +184,12 @@ class ExtractionService:
         status = "INCOMPLETE" if reasons or warnings else "OK"
         return ExtractResponse(
             job_id=job_id,
+            text_blocks=[
+                TextBlock(
+                    text=block.text, source=_source(file_id, block), confidence=block.ocr_confidence
+                )
+                for block in parsed.blocks
+            ],
             requirements=requirements,
             numbers=numbers,
             table=table_assessment.table,

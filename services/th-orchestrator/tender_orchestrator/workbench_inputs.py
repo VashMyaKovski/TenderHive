@@ -65,7 +65,9 @@ def parse_csv(data: bytes, required_columns: frozenset[str]) -> list[dict[str, s
         rows = []
         for row in reader:
             if None in row or any(row.get(column) in (None, "") for column in required_columns):
-                raise ValueError(f"Строка {reader.line_num}: неверное число полей или пустое значение.")
+                raise ValueError(
+                    f"Строка {reader.line_num}: неверное число полей или пустое значение."
+                )
             rows.append({key: value or "" for key, value in row.items() if key is not None})
         return rows
     except csv.Error as error:
@@ -90,7 +92,9 @@ class RunInput(Contract):
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
         | None
     ) = None
-    lot_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] = "uploaded-lot"
+    lot_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+    ] = "uploaded-lot"
     supplier_offers_csv: Attachment | None = None
     own_stock_csv: Attachment | None = None
     no_own_stock: bool = False

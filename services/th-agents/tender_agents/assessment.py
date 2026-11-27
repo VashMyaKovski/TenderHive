@@ -189,8 +189,16 @@ class Assessment:
             return await analyze(task, self._gateway)
         if not approved_handoff(task):
             raise GatewayFailure("approval_required", task.trace_id)
-        analysis = await analyze(task, self._gateway) if isinstance(task.input, EvidenceDocumentInput) else None
+        analysis = (
+            await analyze(task, self._gateway)
+            if isinstance(task.input, EvidenceDocumentInput)
+            else None
+        )
+        if analysis is not None and analysis.status != "DONE":
+            return analysis
         narrative = analysis.result.get("narrative") if analysis is not None else None
+        if analysis is not None and (not isinstance(narrative, str) or not narrative.strip()):
+            raise GatewayFailure("invalid_provider_response", task.trace_id)
         if not isinstance(narrative, str):
             narrative = None
         try:
@@ -217,7 +225,8 @@ class Assessment:
                 }
             )
         result: dict[str, JsonValue] = {
-            "artifacts": [artifact.model_dump(mode="json") for artifact in artifacts]
+            **(analysis.result if analysis is not None else {}),
+            "artifacts": [artifact.model_dump(mode="json") for artifact in artifacts],
         }
         if narrative is not None:
             result["narrative"] = narrative

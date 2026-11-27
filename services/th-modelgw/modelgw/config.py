@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     )
     retry_delay_seconds: Annotated[float, Field(gt=0, le=15)]
     max_completion_tokens: Annotated[int, Field(ge=64, le=8192)]
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None
     redis_url: RedisDsn
     redis_timeout_seconds: Annotated[float, Field(gt=0, le=10)]
     cache_ttl_seconds: Annotated[int, Field(ge=1, le=86_400)] = Field(
@@ -157,6 +158,7 @@ class Settings(BaseSettings):
         "openrouter_vision_model",
         "masking_key",
         "embedding_input_type",
+        "reasoning_effort",
         "otlp_endpoint",
         mode="before",
     )

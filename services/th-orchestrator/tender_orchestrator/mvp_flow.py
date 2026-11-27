@@ -4,6 +4,7 @@ All figures used by the solver come from validated CSV rows or from code; the LL
 only extracts, matches and explains. Every LLM item must reference numbered evidence.
 """
 
+import json
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime, time
@@ -15,7 +16,15 @@ from pydantic import JsonValue
 
 from contracts.agent_task import AgentResult, EvidenceItem
 from contracts.csv_v1 import InventoryRow, SupplierOfferRow
-from contracts.models import Artifact, Estimate, Job, Recommendation, Requirement, SolverResult
+from contracts.models import (
+    Artifact,
+    Estimate,
+    Job,
+    LotSelection,
+    Recommendation,
+    Requirement,
+    SolverResult,
+)
 from tender_orchestrator.csv_inputs import parse_inventory, parse_offers
 from tender_orchestrator.demo_flow import _auth, _ok, _post_job, _url, _verify_content, agent
 from tender_orchestrator.models import JobView
@@ -25,6 +34,28 @@ from tender_orchestrator.workbench_inputs import decimal_text
 
 _LOG = logging.getLogger("uvicorn.error.mvp")
 _ROLES = ("extraction", "legal", "supply", "resource", "estimate", "risk", "document")
+
+
+def _objects(value: JsonValue | None) -> list[dict[str, JsonValue]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _unique_evidence(items: Sequence[JsonValue]) -> list[JsonValue]:
+    unique: dict[float, JsonValue] = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(source_id := item.get("source_id"), int | float):
+            unique.setdefault(float(source_id), item)
+    return list(unique.values())
+
+
+def _answered(run: Run, role: str, text: str) -> bool:
+    normalized = " ".join(text.casefold().split()).rstrip(" .?!")
+    return any(
+        item.get("role") == role
+        and item.get("status") == "ANSWERED"
+        and " ".join(str(item.get("question", "")).casefold().split()).rstrip(" .?!") == normalized
+        for item in run.questions
+    )
 
 
 def _evidence(
@@ -95,7 +126,27 @@ async def _call(
     role: str,
     payload: dict[str, object],
 ) -> AgentResult:
+    cached = run.role_results.get(role)
+    if cached is not None:
+        return cached
+    evidence = payload.get("evidence")
+    if isinstance(evidence, list):
+        evidence = list(evidence)
+        for question in run.questions:
+            if question.get("status") == "ANSWERED" and question.get("role") == role:
+                evidence.append(
+                    {
+                        "source_id": max((int(item["source_id"]) for item in evidence), default=0)
+                        + 1,
+                        "text": f"Уточнение сотрудника. Вопрос: {question['question']}. "
+                        f"Ответ: {question.get('answer', '')}",
+                        "category": "normalization",
+                    }
+                )
+        payload = {**payload, "evidence": evidence}
     run.message("orchestrator", role, "SENT", role, None)
+    if view.execution_id is None:
+        raise ValueError("Agent execution requires an execution ID")
     task_view = (
         view.model_copy(update={"execution_id": uuid5(view.execution_id, str(run.attempt))})
         if run.attempt
@@ -114,25 +165,72 @@ async def _call(
         run.stage_errors[role] = str(result.result.get("code", "agent_failed"))
     else:
         run.stage_errors.pop(role, None)
+    _questions(result, run, prefix=role)
+    drafts = _objects(result.result.get("questions"))
+    if (
+        result.status == "NEEDS_REVIEW"
+        and drafts
+        and all(_answered(run, role, str(item.get("question", ""))) for item in drafts)
+    ):
+        result = result.model_copy(update={"status": "DONE"})
+        run.role_results[role] = result
     await run.checkpoint()
     return result
 
 
 def _questions(result: AgentResult, run: Run, *, prefix: str) -> None:
-    for raw in result.result.get("questions", []):
-        if not isinstance(raw, dict):
+    for raw in _objects(result.result.get("questions")):
+        text = str(raw.get("question", "")).strip()
+        if not text:
             continue
+        if _answered(run, result.agent_role, text):
+            continue
+        identifier = str(uuid5(run.id, f"question:{prefix}:{text}:{run.attempt}"))
+        raw_sources = raw.get("source_ids")
+        source_ids = (
+            [
+                int(item)
+                for item in raw_sources
+                if isinstance(item, int | float)
+                and not isinstance(item, bool)
+                and item >= 1
+                and float(item).is_integer()
+            ]
+            if isinstance(raw_sources, list)
+            else []
+        )
         question = {
-            "question_id": str(uuid5(run.id, f"question:{prefix}:{len(run.questions)}")),
+            "question_id": identifier,
             "audience": raw.get("audience", "SPECIALIST"),
             "role": result.agent_role,
-            "question": raw.get("question", ""),
+            "question": text,
             "reason": raw.get("reason", ""),
-            "sources": raw.get("source_ids", []),
+            "sources": source_ids,
+            "evidence": _unique_evidence(
+                [item for item in result.evidence if item.get("source_id") in source_ids]
+            ),
             "status": "OPEN",
         }
-        if question not in run.questions:
+        if not any(item.get("question_id") == identifier for item in run.questions):
             run.questions.append(question)
+
+
+def _blocked(run: Run, roles: Sequence[str]) -> bool:
+    return any(role in run.stage_errors for role in roles) or any(
+        item.get("status") == "OPEN" and item.get("role") in roles for item in run.questions
+    )
+
+
+def _required_quantity(run: Run, extraction: AgentResult) -> Decimal | None:
+    if run.facts is not None:
+        return run.facts.quantity
+    quantities = {
+        number
+        for item in _objects(extraction.result.get("items"))
+        if item.get("kind") in {"resource", "quantity", "quantity requirement"}
+        and (number := _number(item.get("value"))) is not None
+    }
+    return next(iter(quantities)) if len(quantities) == 1 else None
 
 
 async def _tender_evidence(
@@ -142,33 +240,59 @@ async def _tender_evidence(
 ) -> tuple[list[EvidenceItem], ExtractionReview | None]:
     evidence: list[EvidenceItem] = []
     review: ExtractionReview | None = None
-    if settings.web_docintel_url is not None and run.uploads:
-        review = await extract(
-            http, settings.web_docintel_url, run.id, uuid5(run.id, "trace"), run.uploads
+    binary_uploads = [item for item in run.uploads if item.document.mime != "text/plain"]
+    if settings.web_docintel_url is not None and binary_uploads:
+        review = run.extraction_review or await extract(
+            http, settings.web_docintel_url, run.id, uuid5(run.id, "trace"), binary_uploads
         )
-        for index, item in enumerate(review.requirements, 1):
+        for index, item in enumerate(review.text_blocks or review.requirements, 1):
             upload = next(
                 (u for u in run.uploads if u.document.file_id == item.source.file_id), None
             )
             evidence.append(
                 _evidence(
                     index,
-                    f"{item.text} | значение: {item.value} | единица: {item.unit}",
+                    item.text,
                     "tender",
                     page=item.source.page,
                     document_id=upload.document.file_id if upload else None,
                 )
             )
-    if not evidence:
+    for upload in run.uploads:
+        if upload.document.mime == "text/plain":
+            evidence.append(
+                _evidence(
+                    len(evidence) + 1,
+                    upload.data.decode("utf-8-sig"),
+                    "tender",
+                    page=1,
+                    document_id=upload.document.file_id,
+                )
+            )
+    if not evidence and review is None and not binary_uploads:
         texts = [
             f"{run.title}. Лот: {run.lot_id}.",
-            *(f"{item.document.name}: {item.data[:4000].decode('utf-8', 'replace')}" for item in run.uploads),
+            *(
+                f"{item.document.name}: {item.data[:4000].decode('utf-8', 'replace')}"
+                for item in run.uploads
+                if item.document.mime == "text/plain"
+            ),
         ]
         if run.context:
             texts.append(run.context)
         evidence = [
             _evidence(index, text, "tender") for index, text in enumerate(texts, 1) if text.strip()
         ]
+    if run.budget is not None:
+        evidence.append(
+            _evidence(
+                len(evidence) + 1,
+                f"Параметры прогона, введённые сотрудником: выбранный лот {run.lot_id}; "
+                f"бюджет заказчика {decimal_text(run.budget)} BYN с НДС; "
+                f"целевая маржа {run.target_margin}%.",
+                "normalization",
+            )
+        )
     return evidence, review
 
 
@@ -194,7 +318,7 @@ async def _legal_evidence(
             for item in fragments
             if isinstance(item, dict) and item.get("text")
         ][:8]
-    except (httpx.HTTPError, ValueError, RuntimeError):
+    except httpx.HTTPError, ValueError, RuntimeError:
         run.questions.append(
             {
                 "question_id": str(uuid5(run.id, "question:kb")),
@@ -218,22 +342,37 @@ def _requirements(
 ) -> list[Requirement]:
     by_source = {item.source_id: item for item in tender}
     result: list[Requirement] = []
-    for index, raw in enumerate(extraction.result.get("items", [])):
+    for index, raw in enumerate(_objects(extraction.result.get("items"))):
         if not isinstance(raw, dict) or not raw.get("text"):
             continue
-        source = by_source.get(raw.get("source_id"))  # type: ignore[arg-type]
+        raw_source = raw.get("source_id")
+        source = (
+            by_source.get(int(raw_source))
+            if isinstance(raw_source, int | float) and int(raw_source) == raw_source
+            else None
+        )
         confidence = raw.get("confidence", 0.5)
         page = source.page if source and source.page else 1
-        document_id = source.document_id if source and source.document_id else uuid5(run.id, "tender")
+        document_id = (
+            source.document_id if source and source.document_id else uuid5(run.id, "tender")
+        )
         result.append(
             Requirement.model_validate(
                 {
                     "requirement_id": str(uuid5(run.id, f"requirement:{index}")),
                     "text": str(raw["text"])[:12000],
-                    "kind": raw.get("kind") if raw.get("kind") in {
-                        "penalty", "deadline", "security", "qualification",
-                        "resource", "financial", "other"
-                    } else "other",
+                    "kind": raw.get("kind")
+                    if raw.get("kind")
+                    in {
+                        "penalty",
+                        "deadline",
+                        "security",
+                        "qualification",
+                        "resource",
+                        "financial",
+                        "other",
+                    }
+                    else "other",
                     "mandatory": bool(raw.get("mandatory", False)),
                     "value": raw.get("value"),
                     "unit": raw.get("unit"),
@@ -244,7 +383,9 @@ def _requirements(
                         "bbox": [0.0, 0.0, 0.0, 0.0],
                     },
                     "confidence": confidence if isinstance(confidence, float | int) else 0.5,
-                    "needs_review": bool(raw.get("confidence", 1) < 0.6),
+                    "needs_review": confidence < 0.6
+                    if isinstance(confidence, float | int)
+                    else True,
                     "template_set_version": "mvp-v1",
                 }
             )
@@ -281,7 +422,12 @@ def _select_purchases(
     for raw in matches:
         if not isinstance(raw, dict) or raw.get("matches") is not True:
             continue
-        source = by_source.get(raw.get("source_id"))  # type: ignore[arg-type]
+        raw_source = raw.get("source_id")
+        source = (
+            by_source.get(int(raw_source))
+            if isinstance(raw_source, int | float) and int(raw_source) == raw_source
+            else None
+        )
         if source is None or source.csv_row is None:
             continue
         row = next((item for item in offers if item.source.row == source.csv_row), None)
@@ -344,9 +490,8 @@ async def _solve(
     stock: list[InventoryRow],
     offer_evidence: Sequence[EvidenceItem],
     supply: AgentResult | None,
-) -> tuple[SolverResult, dict[str, JsonValue]]:
-    needed = _number(run.facts.quantity) if run.facts else Decimal(1)
-    needed = needed or Decimal(1)
+    needed: Decimal,
+) -> tuple[SolverResult | None, dict[str, JsonValue]]:
     search_text = " ".join([run.title, *(row.product for row in offers)])
     stock_quantity, stock_cost, stock_row = _match_stock(search_text, stock, needed)
     purchases: list[dict[str, JsonValue]] = []
@@ -354,7 +499,7 @@ async def _solve(
     remaining = needed - stock_quantity
     if remaining > 0 and supply is not None:
         purchases, purchase_cost, remaining = _select_purchases(
-            run, remaining, offers, supply.result.get("items", []), offer_evidence
+            run, remaining, offers, _objects(supply.result.get("items")), offer_evidence
         )
     if remaining > 0:
         run.questions.append(
@@ -387,6 +532,36 @@ async def _solve(
         "purchases": purchases,
         "alternatives": [],
     }
+    if _blocked(run, _ROLES):
+        await run.checkpoint()
+        return None, position
+    total_cost = stock_cost + purchase_cost
+    target = run.target_margin if run.target_margin is not None else Decimal(0)
+    recommended_price = total_cost * 100 / (100 - target) if total_cost else Decimal("0.01")
+    estimate = await _call(
+        http,
+        settings,
+        run,
+        view,
+        "estimate",
+        {
+            "currency": "BYN",
+            "offer_price": decimal_text(recommended_price),
+            "margin_threshold_percent": decimal_text(target),
+            "threshold_source": {"url": source_ref, "locator": run.title},
+            "positions": [
+                {
+                    "position_id": run.lot_id,
+                    "quantity": decimal_text(needed),
+                    "unit_cost": decimal_text(total_cost / needed),
+                    "source": {"url": source_ref, "locator": run.title},
+                }
+            ],
+        },
+    )
+    if estimate.status == "FAILED":
+        return None, position
+    agent_results = [item for item in run.role_results.values() if item.agent_role != "document"]
     trace = str(view.job.trace_id) or str(uuid5(run.id, "trace"))
     response = _ok(
         await http.post(
@@ -436,14 +611,38 @@ async def _documents(
         "evidence": [
             {
                 "source_id": 1,
-                "text": f"Вердикт: {result.recommendation.value}. Причины: {result.stop_reasons}.",
+                "text": f"Вердикт: {result.recommendation.value if isinstance(result.recommendation, Recommendation) else result.status}. Причины: {result.stop_reasons}.",
                 "category": "normalization",
-            }
+            },
+            {
+                "source_id": 2,
+                "text": result.estimate.model_dump_json(),
+                "category": "normalization",
+            },
+            {
+                "source_id": 3,
+                "text": "\n".join(item.text for item in result.requirements) or run.title,
+                "category": "normalization",
+            },
+            {
+                "source_id": 4,
+                "text": "\n".join(
+                    str(item.result.get("summary", ""))
+                    for item in run.role_results.values()
+                    if item.agent_role != "document"
+                )
+                or run.title,
+                "category": "normalization",
+            },
         ],
         "solver_result": result.model_dump(mode="json"),
-        "narrative": narrative if isinstance(narrative, str) else "Отчёт сформирован по проверенным данным.",
+        "narrative": narrative
+        if isinstance(narrative, str)
+        else "Отчёт сформирован по проверенным данным.",
     }
     generated = await _call(http, settings, run, view, "document", payload)
+    if generated.status != "DONE":
+        return {}, []
     raw = generated.result.get("artifacts")
     if not isinstance(raw, list):
         raise RuntimeError("document agent returned no artifacts")
@@ -452,7 +651,8 @@ async def _documents(
         artifact = Artifact.model_validate(item)
         response = _ok(
             await http.get(
-                _url(settings.agents_url, artifact.file_path), headers=_auth(settings.artifact_token)
+                _url(settings.agents_url, artifact.file_path),
+                headers=_auth(settings.artifact_token),
             )
         )
         _verify_content(artifact, response.content)
@@ -467,6 +667,10 @@ async def run_mvp(
 ) -> None:
     """Execute all seven roles, then compute and publish the recommendation."""
     run.error = None
+    for question in run.questions:
+        evidence = question.get("evidence")
+        if isinstance(evidence, list):
+            question["evidence"] = _unique_evidence(evidence)
     if run.view is None:
         job = Job(
             job_id=run.id,
@@ -486,7 +690,7 @@ async def run_mvp(
             ],
             profile_ref=settings.web_profile_ref,
             trace_id=uuid5(run.id, "trace"),
-            lot={"lot_id": run.lot_id, "lot_title": run.title},
+            lot=LotSelection(lot_id=run.lot_id, lot_title=run.title),
             own_stock_absent=run.no_own_stock,
             document_categories={
                 item.document.file_id: item.category
@@ -512,8 +716,22 @@ async def run_mvp(
     tender, review = await _tender_evidence(http, settings, run)
     run.extraction_review = review
     run.extraction_confirmed = True
-    offers = parse_offers(run.offers_upload.data, run.offers_upload.document.name) if run.offers_upload else []
-    stock = parse_inventory(run.stock_upload.data, run.stock_upload.document.name) if run.stock_upload else []
+    if not tender:
+        run.stage_errors["extraction"] = (
+            "Не удалось получить читаемый текст документов. Повторите извлечение."
+        )
+        await run.checkpoint()
+        return
+    offers = (
+        parse_offers(run.offers_upload.data, run.offers_upload.document.name)
+        if run.offers_upload
+        else []
+    )
+    stock = (
+        parse_inventory(run.stock_upload.data, run.stock_upload.document.name)
+        if run.stock_upload
+        else []
+    )
     offer_evidence = [
         _evidence(index, _offer_text(row), "supplier_offers", csv_row=row.source.row)
         for index, row in enumerate(offers, len(tender) + 1)
@@ -522,57 +740,109 @@ async def run_mvp(
         _evidence(index, _stock_text(row), "own_stock", csv_row=row.source.row)
         for index, row in enumerate(stock, len(tender) + len(offer_evidence) + 1)
     ]
-    legal_evidence = await _legal_evidence(http, settings, run, len(tender) + len(offer_evidence) + len(stock_evidence) + 1)
+    legal_evidence = await _legal_evidence(
+        http, settings, run, len(tender) + len(offer_evidence) + len(stock_evidence) + 1
+    )
 
     extraction = await _call(
-        http, settings, run, view, "extraction", {"evidence": [i.model_dump(mode="json") for i in tender], "lot_id": run.lot_id}
+        http,
+        settings,
+        run,
+        view,
+        "extraction",
+        {"evidence": [i.model_dump(mode="json") for i in tender], "lot_id": run.lot_id},
     )
-    _questions(extraction, run, prefix="extraction")
-    legal = await _call(
-        http, settings, run, view, "legal", {"evidence": [i.model_dump(mode="json") for i in [*tender, *legal_evidence]]}
+    await _call(
+        http,
+        settings,
+        run,
+        view,
+        "legal",
+        {"evidence": [i.model_dump(mode="json") for i in [*tender, *legal_evidence]]},
     )
-    _questions(legal, run, prefix="legal")
+    if _blocked(run, ("extraction",)):
+        return
+    needed = _required_quantity(run, extraction)
+    if needed is None:
+        _questions(
+            extraction.model_copy(
+                update={
+                    "result": {
+                        "questions": [
+                            {
+                                "audience": "SPECIALIST",
+                                "question": "Укажите количество товара и единицу измерения выбранного лота.",
+                                "reason": "В извлечённых требованиях нет однозначного подтверждённого количества. Расчёт остановлен.",
+                                "source_ids": [item.source_id for item in tender],
+                            }
+                        ]
+                    }
+                }
+            ),
+            run,
+            prefix="quantity",
+        )
+        await run.checkpoint()
+        return
     supply_input = {
         "evidence": [i.model_dump(mode="json") for i in [*tender, *offer_evidence]],
         "lot_id": run.lot_id,
     }
     supply = await _call(http, settings, run, view, "supply", supply_input) if offers else None
-    if supply is not None:
-        _questions(supply, run, prefix="supply")
-    for role, payload in (
-        ("resource", {"positions": [{
-            "position_id": run.lot_id,
-            "required_quantity": decimal_text(run.facts.quantity if run.facts else Decimal(1)),
-            "available_quantity": decimal_text(sum((row.quantity for row in stock), Decimal(0))),
-            "source": {"url": run.normalization.document.storage_path, "locator": run.title},
-        }]}),
-        ("estimate", {
-            "currency": "BYN",
-            "offer_price": decimal_text((run.target_margin and Decimal(1)) or Decimal(1)),
-            "margin_threshold_percent": decimal_text(run.target_margin or Decimal(0)),
-            "threshold_source": {"url": run.normalization.document.storage_path, "locator": run.title},
-            "positions": [{
-                "position_id": run.lot_id,
-                "quantity": decimal_text(run.facts.quantity if run.facts else Decimal(1)),
-                "unit_cost": decimal_text(stock[0].unit_cost_byn if stock else Decimal(0)),
-                "source": {"url": run.normalization.document.storage_path, "locator": run.title},
-            }],
-        }),
-    ):
-        await _call(http, settings, run, view, role, payload)
-
-    requirements = _requirements(run, extraction, tender)
-    agent_results = [item for item in run.role_results.values() if item.agent_role != "document"]
-    result, position = await _solve(
-        http, settings, run, view, requirements, agent_results, offers, stock, offer_evidence, supply
+    stock_quantity, _, _ = _match_stock(
+        " ".join([run.title, *(row.product for row in offers)]), stock, needed
     )
-    run.view = await _post_job(
+    await _call(
         http,
         settings,
+        run,
         view,
-        "solver-result",
-        {"execution_id": str(view.execution_id), "result": result.model_dump(mode="json")},
+        "resource",
+        {
+            "positions": [
+                {
+                    "position_id": run.lot_id,
+                    "required_quantity": decimal_text(needed),
+                    "available_quantity": decimal_text(stock_quantity),
+                    "source": {
+                        "url": run.normalization.document.storage_path,
+                        "locator": run.title,
+                    },
+                }
+            ]
+        },
     )
+    if _blocked(run, ("extraction", "legal", "supply", "resource", "estimate")):
+        return
+    requirements = _requirements(run, extraction, tender)
+    agent_results = [item for item in run.role_results.values() if item.agent_role != "document"]
+    if view.solver_result is not None:
+        result = view.solver_result
+        position = run.report.get("positions", {}) if run.report else {}
+    else:
+        result, position = await _solve(
+            http,
+            settings,
+            run,
+            view,
+            requirements,
+            agent_results,
+            offers,
+            stock,
+            offer_evidence,
+            supply,
+            needed,
+        )
+    if result is None:
+        return
+    if view.solver_result is None:
+        run.view = await _post_job(
+            http,
+            settings,
+            view,
+            "solver-result",
+            {"execution_id": str(view.execution_id), "result": result.model_dump(mode="json")},
+        )
     view = run.view
 
     verdict = (
@@ -581,6 +851,20 @@ async def run_mvp(
         else result.status
     )
     price = result.estimate.offer_price if isinstance(result.estimate, Estimate) else "нет расчёта"
+    run.report = {
+        "verdict": verdict,
+        "status": result.status,
+        "preliminary": True,
+        "price_options": [item.model_dump(mode="json") for item in result.price_options],
+        "estimate": result.estimate.model_dump(mode="json"),
+        "reasons": [str(item) for item in result.stop_reasons],
+        "risks": [item.model_dump(mode="json") for item in result.risks],
+        "positions": position,
+        "sources": [
+            item.model_dump(mode="json") for item in [*tender, *offer_evidence, *stock_evidence]
+        ],
+    }
+    await run.checkpoint()
     risk_start = len(tender) + 1
     risk_evidence = [
         _evidence(
@@ -590,7 +874,16 @@ async def run_mvp(
         ),
         _evidence(risk_start + 1, f"Рекомендуемая цена: {price} BYN.", "normalization"),
     ]
-    risk = await _call(
+    for role_result in run.role_results.values():
+        if role_result.agent_role in {"legal", "resource", "supply", "estimate"}:
+            risk_evidence.append(
+                _evidence(
+                    risk_start + len(risk_evidence),
+                    json.dumps(role_result.result, ensure_ascii=False),
+                    "normalization",
+                )
+            )
+    await _call(
         http,
         settings,
         run,
@@ -598,8 +891,11 @@ async def run_mvp(
         "risk",
         {"evidence": [i.model_dump(mode="json") for i in [*tender, *risk_evidence]]},
     )
-    _questions(risk, run, prefix="risk")
+    if _blocked(run, ("risk",)):
+        return
     artifacts, raw = await _documents(http, settings, run, view, result)
+    if _blocked(run, ("document",)):
+        return
     run.artifacts.update(artifacts)
     await run.checkpoint()
     run.view = await _post_job(
@@ -613,15 +909,6 @@ async def run_mvp(
             "contract_version": 2,
         },
     )
-    run.report = {
-        "verdict": verdict,
-        "status": result.status,
-        "preliminary": bool(run.questions),
-        "price_options": [item.model_dump(mode="json") for item in result.price_options],
-        "estimate": result.estimate.model_dump(mode="json"),
-        "reasons": [str(item) for item in result.stop_reasons],
-        "risks": [item.model_dump(mode="json") for item in result.risks],
-        "positions": position,
-        "sources": [item.model_dump(mode="json") for item in [*tender, *offer_evidence, *stock_evidence]],
-    }
+    if run.report is not None:
+        run.report["preliminary"] = False
     await run.checkpoint()

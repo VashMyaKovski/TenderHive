@@ -356,6 +356,12 @@ button.primary:not(:disabled):hover { background: #194f8b; }
     overflow-wrap: anywhere;
 }
 .review-card { border-color: #efcf9c; }
+.agent-result { flex-basis: 100%; min-width: 0; white-space: pre-wrap; }
+.result-fields { margin: 8px 0; overflow-wrap: anywhere; }
+.result-fields dt { font-weight: 600; margin-top: 8px; }
+.result-fields dd { margin: 2px 0 8px 16px; white-space: pre-wrap; }
+.result-fields ol { padding-inline-start: 22px; }
+.result-fields li + li { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
 .recommendation-value { font-size: 18px; font-weight: 700; margin-block: 0 8px; }
 .selected-files, .reason-list { padding-inline-start: 20px; overflow-wrap: anywhere; }
 .demo-timeline { list-style: none; margin: 0; padding: 0; }

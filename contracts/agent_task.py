@@ -101,9 +101,7 @@ class SupplyMatchDraft(Contract):
 
 
 class SupplyResult(Contract):
-    matches: Annotated[list[SupplyMatchDraft], Field(max_length=200)] = Field(
-        default_factory=list
-    )
+    matches: Annotated[list[SupplyMatchDraft], Field(max_length=200)] = Field(default_factory=list)
     questions: Annotated[list[QuestionDraft], Field(max_length=50)] = Field(default_factory=list)
     summary: str = ""
 
@@ -125,7 +123,9 @@ class RiskReviewResult(Contract):
 
 
 class DocumentResult(Contract):
-    narrative: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
+    narrative: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)
+    ]
 
 
 class EvidenceInput(Contract):

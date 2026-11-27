@@ -160,9 +160,7 @@ def _docx(path: Path, result: SolverResult) -> None:
     document.save(str(path))
 
 
-def _pdf(
-    path: Path, result: SolverResult, font_name: str, narrative: str | None = None
-) -> None:
+def _pdf(path: Path, result: SolverResult, font_name: str, narrative: str | None = None) -> None:
     title = ParagraphStyle(
         "Title", fontName=font_name, fontSize=20, leading=26, textColor=colors.HexColor("#153149")
     )

@@ -70,46 +70,16 @@ async def _structured(
     gateway: ModelGateway,
     model_task: StructuredTask,
 ) -> Findings:
-    try:
-        response: StructuredResponse = await gateway.invoke_structured(
-            model_task, task.job_id, task.trace_id, data.prompt_version, data.evidence
-        )
-    except GatewayFailure as error:
-        if error.code not in {
-            "invalid_provider_response",
-            "invalid_gateway_response",
-            "provider_rejected",
-            "provider_unavailable",
-            "provider_timeout",
-            "gateway_timeout",
-        }:
-            raise
-        # Keep verified evidence and ask a person instead of inventing an answer.
-        return (
-            {
-                "kind": model_task,
-                "summary": "Автоматический разбор недоступен.",
-                "items": [],
-                "questions": [
-                    {
-                        "audience": "SPECIALIST",
-                        "question": "Проверьте данные вручную: модель вернула некорректный ответ.",
-                        "reason": error.code,
-                        "source_ids": [data.evidence[0].source_id],
-                    }
-                ],
-            },
-            [{"source_id": item.source_id, "category": item.category} for item in data.evidence],
-            True,
-            [],
-        )
+    response: StructuredResponse = await gateway.invoke_structured(
+        model_task, task.job_id, task.trace_id, data.prompt_version, data.evidence
+    )
     answer = response.answer
     sources = {item.source_id: item for item in data.evidence}
     evidence: Evidence = [
         {
             "source_id": item.source_id,
             "category": item.category,
-            "source": item.model_dump(mode="json"),
+            "source": sources[item.source_id].model_dump(mode="json"),
         }
         for item in answer.items
         if item.source_id in sources
@@ -117,7 +87,14 @@ async def _structured(
     for question in answer.questions:
         for source_id in question.source_ids:
             if source_id in sources:
-                evidence.append({"source_id": source_id, "kind": "question", "question": question.question})
+                evidence.append(
+                    {
+                        "source_id": source_id,
+                        "kind": "question",
+                        "question": question.question,
+                        "source": sources[source_id].model_dump(mode="json"),
+                    }
+                )
     result: dict[str, JsonValue] = {
         "kind": answer.kind,
         "summary": answer.summary,
@@ -128,10 +105,27 @@ async def _structured(
     if answer.verdict is not None:
         result["verdict"] = answer.verdict
     if answer.conditions:
-        result["conditions"] = answer.conditions
+        conditions: list[JsonValue] = list(answer.conditions)
+        result["conditions"] = conditions
     if answer.narrative is not None:
         result["narrative"] = answer.narrative
-    review = bool(answer.questions) or answer.confidence < _MIN_CONFIDENCE
+    uncertain = [item for item in answer.items if item.confidence < _MIN_CONFIDENCE]
+    if not answer.questions and (answer.confidence < _MIN_CONFIDENCE or uncertain):
+        result["questions"] = [
+            {
+                "audience": "LAWYER" if task.agent_role == "legal" else "SPECIALIST",
+                "question": "Уточните данные: "
+                + (
+                    "; ".join(item.text for item in uncertain)
+                    or answer.summary
+                    or "недостаточно подтверждённых сведений для этого этапа"
+                ),
+                "reason": "Уверенность модели ниже допустимого уровня 60%.",
+                "source_ids": [item.source_id for item in uncertain]
+                or [item.source_id for item in data.evidence],
+            }
+        ]
+    review = bool(result["questions"])
     calls = [
         ModelCall(
             trace_id=task.trace_id,
@@ -173,15 +167,16 @@ async def analyze(task: AnalysisTask | DocumentAgentTask, gateway: ModelGateway)
             result, evidence, review, calls = _supply(data)
         case _:
             raise GatewayFailure("invalid_request", task.trace_id)
-    return finding_result(
-        task, result, evidence, "NEEDS_REVIEW" if review else "DONE", calls
-    )
+    return finding_result(task, result, evidence, "NEEDS_REVIEW" if review else "DONE", calls)
 
 
 def _supply_conflicts(result: dict[str, JsonValue], data: EvidenceSupplyInput) -> bool:
     """Do not accept an LLM match that the supplied offer data cannot support."""
     by_source = {item.source_id: item for item in data.evidence}
-    for raw in result.get("items", []):
+    items = result.get("items")
+    if not isinstance(items, list):
+        return True
+    for raw in items:
         if not isinstance(raw, dict) or raw.get("matches") is not True:
             continue
         source = by_source.get(raw.get("source_id"))  # type: ignore[arg-type]

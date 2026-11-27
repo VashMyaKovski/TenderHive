@@ -140,7 +140,9 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
         {
             throw new ApiException(422, "Укажите ответ на вопрос.");
         }
-        return Present(await workbench.AnswerQuestionAsync(id, input, ct), actor, access.IsOwner(actor));
+        var updated = await workbench.AnswerQuestionAsync(id, input, ct);
+        registry.RecordReviewer(id, actor);
+        return Present(updated, actor, access.IsOwner(actor));
     }
 
     public async Task<DemoRunDto> RetryRoleAsync(Guid id, DemoRetryInput input, UserContext actor, CancellationToken ct)
@@ -185,7 +187,13 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
     }
 
     private static bool CanRead(DemoRunDto run, DemoRunAccess access, UserContext actor) =>
-        access.CanReadWithoutOpenCard(actor) || CanDecide(run.Card, actor);
+        access.CanReadWithoutOpenCard(actor) || CanDecide(run.Card, actor) ||
+        run.Questions?.Any(question => !question.Answered && (question.Audience switch
+        {
+            "LAWYER" => actor.Role == AppRole.Lawyer,
+            "SPECIALIST" => actor.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead,
+            _ => false
+        })) == true;
 
     private static bool CanDecide(DemoCardDto? card, UserContext actor) =>
         card?.Role switch

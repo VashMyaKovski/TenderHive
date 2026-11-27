@@ -23,7 +23,7 @@
                     <form @onsubmit="StartAsync" @onsubmit:preventDefault>
                         <div class="demo-file">
                             <label for="demo-documents">Документы и сканы</label>
-                            <InputFile id="demo-documents" OnChange="ReadFilesAsync" multiple accept=".pdf,.docx,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" aria-describedby="file-limits" disabled="@(busy || readingFiles)" />
+                            <InputFile id="demo-documents" OnChange="ReadFilesAsync" multiple accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" aria-describedby="file-limits" disabled="@(busy || readingFiles)" />
                             <p id="file-limits" class="muted hint">До 5 файлов, до 2 МБ каждый и до 5 МБ суммарно.</p>
                             @if (readingFiles)
                             {
@@ -178,7 +178,7 @@
                     <p><strong>@RecommendationLabel(report.Verdict)</strong>
                         @if (report.Preliminary)
                         {
-                            <span class="badge warn">Предварительно: есть открытые вопросы</span>
+                            <span class="badge warn">Предварительно: проверка ещё не завершена</span>
                         }
                     </p>
                     @if (report.PriceOptions.Count > 0)
@@ -186,7 +186,7 @@
                         <ul class="reason-list">
                             @foreach (var option in report.PriceOptions)
                             {
-                                <li>@(option.TryGetProperty("kind", out var kind) ? kind.GetString() : ""): @(option.TryGetProperty("price", out var price) ? price.GetString() : "")</li>
+                                <li>@(option.TryGetProperty("kind", out var kind) ? FieldValue(kind) : ""): @(option.TryGetProperty("price", out var price) ? price.ToString() : "") BYN</li>
                             }
                         </ul>
                     }
@@ -195,9 +195,13 @@
                         <ul class="reason-list">
                             @foreach (var reason in report.Reasons)
                             {
-                                <li>@reason</li>
+                                <li>@ConditionLabel(reason)</li>
                             }
                         </ul>
+                    }
+                    @if (report.Estimate is { ValueKind: System.Text.Json.JsonValueKind.Object } calculation)
+                    {
+                        <details><summary>Расчёт цены и затрат</summary>@RenderResult(calculation)</details>
                     }
                 </section>
             }
@@ -209,19 +213,27 @@
                     @foreach (var question in questions)
                     {
                         <fieldset @key="question.QuestionId">
-                            <legend>@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту")</legend>
+                            <legend>@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту") · @AgentLabel(question.Role ?? "")</legend>
                             <p>@question.Question</p>
                             <p class="muted">@question.Reason</p>
+                            @if (question.Evidence is { Count: > 0 } evidence)
+                            {
+                                <details><summary>Где возникла неопределённость</summary>
+                                    @foreach (var source in evidence) { @RenderResult(source) }
+                                </details>
+                            }
                             @if (question.Answered)
                             {
                                 <p class="badge ok">Ответ принят</p>
+                                <p>@question.Answer</p>
                             }
-                            else
+                            else if (CanAnswer(question))
                             {
                                 <label for="@($"answer-{question.QuestionId}")">Ответ</label>
-                                <textarea id="@($"answer-{question.QuestionId}")" rows="2" maxlength="4000" @bind="questionAnswer"></textarea>
-                                <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@busy">Отправить ответ</button>
+                                <textarea id="@($"answer-{question.QuestionId}")" rows="2" maxlength="4000" @bind="questionAnswers[question.QuestionId]"></textarea>
+                                <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@(busy || active.IsRunning)">Отправить ответ</button>
                             }
+                            else { <p class="muted">Ответ ожидается от назначенной роли.</p> }
                         </fieldset>
                     }
                 </section>
@@ -232,18 +244,26 @@
                 <section class="card dashboard-panel" aria-labelledby="roles-heading">
                     <h2 id="roles-heading">Семь ролей</h2>
                     <ul class="run-list">
-                        @foreach (var role in roles)
+                        @foreach (var role in RoleCards(active))
                         {
                             <li @key="role.Role">
                                 <strong>@AgentLabel(role.Role)</strong>
-                                <span class="@StatusClass(role.Status == "DONE" ? "DONE" : role.Status == "FAILED" ? "ERROR" : "WAITING_HUMAN")">@MessageLabel(role.Status)</span>
+                                <span class="@StatusClass(role.Status == "DONE" ? "DONE" : role.Status == "FAILED" ? "ERROR" : role.Status == "NEEDS_REVIEW" ? "WAITING_HUMAN" : "PROCESSING")">@MessageLabel(role.Status)</span>
                                 @if (role.Model is not null)
                                 {
                                     <span class="muted mono">@role.Model · @role.PromptVersion</span>
                                 }
                                 @if (role.Error is not null)
                                 {
-                                    <button class="secondary" type="button" @onclick="() => RetryRoleAsync(role.Role)" disabled="@busy">Повторить этап</button>
+                                    <p class="error">@RoleError(role.Error)</p>
+                                    <button class="secondary" type="button" @onclick="() => RetryRoleAsync(role.Role)" disabled="@(busy || active.IsRunning)">Повторить этап</button>
+                                }
+                                <div class="agent-result">@RenderResult(role.Result)</div>
+                                @if (role.Evidence.Count > 0)
+                                {
+                                    <details><summary>Источники и подтверждения</summary>
+                                        @foreach (var source in role.Evidence) { @RenderResult(source) }
+                                    </details>
                                 }
                             </li>
                         }
@@ -388,6 +408,8 @@
                         </section>
                     }
 
+                    @if (active.Report is null)
+                    {
                     <section class="card dashboard-panel" aria-labelledby="recommendation-heading">
                         <h2 id="recommendation-heading">Рекомендация</h2>
                         @if (active.Recommendation is { } recommendation)
@@ -433,13 +455,14 @@
                         }
                     </section>
 
+                    }
                     <section class="card dashboard-panel" aria-labelledby="files-heading">
                         <h2 id="files-heading">Файлы</h2>
                         @if (active.Artifacts.Count == 0)
                         {
                             <p class="muted">@(active.Phase == "done"
                                 ? "Комплект доступен автору прогона."
-                                : "Комплект появится после итогового согласования.")</p>
+                                : "Комплект появится после завершения анализа и уточнения открытых вопросов.")</p>
                         }
                         else
                         {
@@ -473,7 +496,7 @@
                                         <time class="muted" datetime="@message.At.ToString("O")">@message.At.ToLocalTime().ToString("HH:mm:ss")</time>
                                     </div>
                                     <span class="badge">@MessageLabel(message.Status)</span>
-                                    <p>@message.Text</p>
+                                    <p>@AgentLabel(message.Text)</p>
                                     @if (message.Details is { ValueKind: not System.Text.Json.JsonValueKind.Null and not System.Text.Json.JsonValueKind.Undefined } details)
                                     {
                                         <details>

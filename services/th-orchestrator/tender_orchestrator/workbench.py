@@ -96,9 +96,7 @@ class AnswerQuestionInput(Contract):
 class RetryRoleInput(Contract):
     role: Annotated[
         str,
-        StringConstraints(
-            pattern=r"^(extraction|legal|resource|estimate|supply|risk|document)$"
-        ),
+        StringConstraints(pattern=r"^(extraction|legal|resource|estimate|supply|risk|document)$"),
     ]
 
 
@@ -125,7 +123,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
             ) as http:
                 try:
                     await run_mvp(http, settings, run)
-                except Exception as error:
+                except Exception:
                     _LOG.exception("mvp run_id=%s failure", run.id)
                     run.error = "Не удалось завершить анализ. Проверьте готовность сервисов и повторите этап."
         else:
@@ -179,9 +177,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
                 run = await store.get(run_id)
                 if run is not None:
                     runs[run_id] = run
-                    run.task = asyncio.create_task(
-                        perform(run, restore_decision(run), is_mvp(run))
-                    )
+                    run.task = asyncio.create_task(perform(run, restore_decision(run), is_mvp(run)))
         try:
             yield
         finally:
@@ -397,6 +393,23 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         question["status"] = "ANSWERED"
         question["answer"] = body.answer
         question["answered_at"] = datetime.now(UTC).isoformat()
+        role = str(question.get("role", ""))
+        if any(item.get("role") == role and item.get("status") == "OPEN" for item in run.questions):
+            await run.checkpoint()
+            return run.snapshot()
+        dependencies = {
+            "extraction": {"extraction", "supply", "resource", "estimate", "risk", "document"},
+            "legal": {"legal", "risk", "document"},
+            "supply": {"supply", "resource", "estimate", "risk", "document"},
+            "resource": {"resource", "estimate", "risk", "document"},
+            "estimate": {"estimate", "risk", "document"},
+            "risk": {"risk", "document"},
+            "document": {"document"},
+        }
+        for affected in dependencies.get(role, {role}):
+            run.role_results.pop(affected, None)
+            run.stage_errors.pop(affected, None)
+        run.attempt += 1
         run.report = None
         await launch(run)
         return run.snapshot()
@@ -412,10 +425,12 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         body = await _body(request, RetryRoleInput, 512)
         if run.is_running or not is_mvp(run):
             raise HTTPException(status_code=409, detail="Повтор сейчас недоступен.")
-        if body.role not in run.stage_errors and body.role not in run.role_results:
+        if body.role not in run.stage_errors:
             raise HTTPException(404, detail="Этап не найден.")
         run.stage_errors.pop(body.role, None)
         run.role_results.pop(body.role, None)
+        if body.role == "extraction":
+            run.extraction_review = None
         run.report = None
         run.attempt += 1
         await launch(run)

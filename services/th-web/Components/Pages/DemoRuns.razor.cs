@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.JSInterop;
@@ -15,7 +16,7 @@ public partial class DemoRuns
     private const int MaxFiles = 5;
     private const int MaxFileBytes = 2 * 1024 * 1024;
     private const int MaxBatchBytes = 5 * 1024 * 1024;
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly CultureInfo DashboardCulture = CultureInfo.GetCultureInfo("ru-BY");
 
     [Parameter] public Guid? RunId { get; set; }
@@ -48,7 +49,7 @@ public partial class DemoRuns
     private string lotId = "uploaded-lot";
     private bool noOwnStock;
     private decimal? budget, targetMargin;
-    private string questionAnswer = string.Empty;
+    private readonly Dictionary<string, string> questionAnswers = [];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -85,6 +86,7 @@ public partial class DemoRuns
         additionalCost = null;
         confirmedDeliveryDate = null;
         requirementDrafts.Clear();
+        questionAnswers.Clear();
         offerFiles.Clear();
         stockFiles.Clear();
         lotId = "uploaded-lot";
@@ -237,6 +239,7 @@ public partial class DemoRuns
                 var mimeType = suffix switch
                 {
                     ".pdf" => "application/pdf",
+                    ".txt" => "text/plain",
                     ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     ".png" => "image/png",
                     ".jpg" or ".jpeg" => "image/jpeg",
@@ -247,7 +250,7 @@ public partial class DemoRuns
                 };
                 if (mimeType is null)
                 {
-                    formError = "Принимаются PDF, DOCX, PNG, JPEG, TIFF, BMP и WEBP.";
+                    formError = "Принимаются PDF, DOCX, TXT, PNG, JPEG, TIFF, BMP и WEBP.";
                     files.Clear();
                     return;
                 }
@@ -512,15 +515,16 @@ public partial class DemoRuns
 
     private async Task AnswerAsync(DemoQuestionDto question) => await RunActionAsync(async token =>
     {
-        if (string.IsNullOrWhiteSpace(questionAnswer))
+        var answer = questionAnswers.GetValueOrDefault(question.QuestionId, string.Empty);
+        if (string.IsNullOrWhiteSpace(answer))
         {
             actionError = "Укажите ответ на вопрос.";
             return;
         }
         var updated = await Gateway.AnswerDemoQuestionAsync(
-            Guid.Parse(question.QuestionId),
-            new DemoAnswerInput(question.QuestionId, questionAnswer.Trim()), token);
-        questionAnswer = string.Empty;
+            activeRunId(),
+            new DemoAnswerInput(question.QuestionId, answer.Trim()), token);
+        questionAnswers.Remove(question.QuestionId);
         if (!token.IsCancellationRequested)
         {
             runRevision++;
@@ -593,6 +597,10 @@ public partial class DemoRuns
 
     private void SetRun(DemoRunDto updated)
     {
+        foreach (var question in updated.Questions ?? [])
+        {
+            questionAnswers.TryAdd(question.QuestionId, string.Empty);
+        }
         if (run?.Card?.Id != updated.Card?.Id)
         {
             comment = string.Empty;
@@ -681,6 +689,8 @@ public partial class DemoRuns
         (_, "declined" or "cancelled") => "Отклонено",
         (_, "awaiting_extraction_confirmation") => "Ждёт проверки документов",
         (_, "extraction_failed") => "Ошибка обработки документов",
+        (_, "awaiting_answers") => "Ожидает ответа сотрудника",
+        (_, "agent_failed") => "Нужен повтор этапа",
         ("DONE", _) => "Анализ завершён",
         ("ERROR", _) => "Анализ остановлен",
         ("WAITING_HUMAN", _) => "Ждёт согласования",
@@ -727,6 +737,8 @@ public partial class DemoRuns
         "DONE" => "Готово",
         "NEEDS_REVIEW" => "Требуется проверка",
         "FAILED" => "Ошибка",
+        "PENDING" => "Ожидает предыдущих этапов",
+        "RUNNING" => "Выполняется",
         _ => status
     };
 
@@ -753,4 +765,116 @@ public partial class DemoRuns
     };
 
     private static string PrettyJson(JsonElement value) => JsonSerializer.Serialize(value, IndentedJson);
+
+    private bool CanAnswer(DemoQuestionDto question) => question.Audience == "LAWYER"
+        ? Session.Role == AppRole.Lawyer
+        : Session.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead;
+
+    private static IEnumerable<DemoRoleDto> RoleCards(DemoRunDto active)
+    {
+        foreach (var name in new[] { "extraction", "legal", "supply", "resource", "estimate", "risk", "document" })
+        {
+            var role = active.Roles?.FirstOrDefault(item => item.Role == name);
+            var lastMessage = active.Messages.LastOrDefault(item => item.To == name || item.Agent == name);
+            yield return role ?? new DemoRoleDto(name, lastMessage?.Status == "SENT" ? "RUNNING" : "PENDING",
+                JsonSerializer.SerializeToElement(new { }), [], null, null, null);
+        }
+    }
+
+    private static string RoleError(string error) => error switch
+    {
+        "invalid_provider_response" or "invalid_gateway_response" => "Модель вернула ответ, который не прошёл проверку формата или источников. Повторите этап.",
+        "provider_timeout" or "gateway_timeout" => "Модель не ответила вовремя. Повторите этап.",
+        "provider_unavailable" or "provider_rejected" => "Сервис модели недоступен. Повторите этап.",
+        _ => error
+    };
+
+    private static string FieldLabel(string key) => key switch
+    {
+        "summary" => "Вывод", "confidence" => "Уверенность", "items" => "Результаты проверки",
+        "text" => "Содержание", "value" => "Значение", "unit" => "Единица измерения",
+        "mandatory" => "Обязательное требование", "assessment" => "Оценка", "rule_ref" => "Основание",
+        "severity" => "Значимость", "matches" => "Соответствует", "reason" => "Обоснование",
+        "level" => "Уровень риска", "category" => "Категория", "mitigation" => "Меры снижения риска",
+        "conditions" => "Условия", "narrative" => "Текст отчёта", "verdict" => "Рекомендация",
+        "source_id" => "Источник №", "source_ids" => "Источники №", "source" => "Источник",
+        "page" => "Страница", "csv_row" => "Строка CSV", "document_id" or "file_id" => "Документ",
+        "resources" or "positions" => "Позиции", "position_id" => "Позиция",
+        "required_quantity" => "Требуется", "available_quantity" => "На складе", "shortage" => "Недостаток",
+        "covered" => "Количество обеспечено", "estimate" => "Расчёт", "quantity" => "Количество",
+        "unit_cost" => "Себестоимость единицы, BYN", "cost" or "total_cost" => "Затраты, BYN",
+        "offer_price" => "Цена предложения, BYN", "margin_percent" => "Маржа, %",
+        "threshold" => "Целевая маржа, %", "currency" => "Валюта", "below_threshold" => "Маржа ниже целевой",
+        "supplier_offers" => "Предложения поставщиков", "tender" => "Документ тендера",
+        "own_stock" => "Наш склад", "legal" => "Правовые источники", "normalization" => "Проверенные данные",
+        "url" => "Ссылка", "locator" => "Место в источнике", "delivery_date" => "Дата поставки",
+        "delivery_cost" => "Доставка, BYN", "additional_cost" => "Допрасходы, BYN",
+        "supplier" => "Поставщик", "price" => "Цена, BYN", "target_margin" => "Цена с целевой маржой",
+        "code" => "Код ошибки", "retryable" => "Автоматический повтор",
+        "within_budget" => "Цена в пределах бюджета", "supply_deadline" => "Крайний срок поставки",
+        _ => key.Replace('_', ' ')
+    };
+
+    private static string FieldValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => "Да", JsonValueKind.False => "Нет",
+        JsonValueKind.String => System.Text.RegularExpressions.Regex.Replace(
+            value.GetString() ?? "", @"\[REDACTED(?:_[A-Z]+)?\]", "[скрыто при передаче модели]") switch
+            {
+                "low" => "Низкий", "medium" => "Средний", "high" => "Высокий",
+                "mandatory_breach" => "Нарушение обязательного правила",
+                "PARTICIPATE" or "PARTICIPATE_WITH_CONDITIONS" or "NOT_PARTICIPATE" => RecommendationLabel(value.GetString()!),
+                "target_margin" or "within_budget" or "tender" or "supplier_offers" or "own_stock" or "legal" or "normalization" => FieldLabel(value.GetString()!),
+                var text => text
+            },
+        _ => value.ToString()
+    };
+
+    private RenderFragment RenderResult(JsonElement value) => builder =>
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            builder.OpenElement(0, "dl");
+            builder.AddAttribute(1, "class", "result-fields");
+            foreach (var field in value.EnumerateObject().OrderBy(field => field.Name switch
+            {
+                "summary" or "text" or "narrative" => 0,
+                "value" => 1, "unit" => 2, "confidence" => 3,
+                "assessment" or "reason" => 4, "items" or "positions" => 5,
+                "source_id" or "source" => 7, _ => 6
+            }))
+            {
+                if (field.Name is "kind" or "questions" or "artifacts" or "block_id" or "bbox" or "threshold_source" ||
+                    field.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ||
+                    (field.Value.ValueKind == JsonValueKind.Array && field.Value.GetArrayLength() == 0) ||
+                    (field.Value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(field.Value.GetString()))) continue;
+                builder.OpenElement(2, "dt");
+                builder.AddContent(3, FieldLabel(field.Name));
+                builder.CloseElement();
+                builder.OpenElement(4, "dd");
+                if (field.Name == "confidence" && field.Value.TryGetDouble(out var confidence))
+                    builder.AddContent(5, confidence.ToString("P0", DashboardCulture));
+                else if (field.Name is "document_id" or "file_id" && field.Value.ValueKind == JsonValueKind.String &&
+                    field.Value.TryGetGuid(out var documentId) && run is not null)
+                    builder.AddContent(11, DocumentLabel(run, documentId));
+                else if (field.Name == "source_id" && field.Value.TryGetDouble(out var sourceId))
+                    builder.AddContent(12, sourceId.ToString("0", DashboardCulture));
+                else builder.AddContent(6, RenderResult(field.Value));
+                builder.CloseElement();
+            }
+            builder.CloseElement();
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            builder.OpenElement(7, "ol");
+            foreach (var item in value.EnumerateArray())
+            {
+                builder.OpenElement(8, "li");
+                builder.AddContent(9, RenderResult(item));
+                builder.CloseElement();
+            }
+            builder.CloseElement();
+        }
+        else builder.AddContent(10, FieldValue(value));
+    };
 }

@@ -229,7 +229,6 @@ class ModelGateway:
             raise GatewayFailure("invalid_gateway_response", trace_id)
         return RiskResultV1(
             kind="risk_result.v1",
-
             task_id=task.task_id,
             job_id=task.job_id,
             a2a_task_id=a2a_task_id,
@@ -258,9 +257,7 @@ class ModelGateway:
         payload = {
             "job_id": str(job_id),
             "task": task,
-            "context": [
-                {"type": "evidence_text", "text": item.text} for item in evidence
-            ],
+            "context": [{"type": "evidence_text", "text": item.text} for item in evidence],
             "prompt_version": prompt_version,
             "mask": True,
             "trace_id": str(trace_id),
@@ -281,19 +278,26 @@ class ModelGateway:
         except ValidationError:
             raise GatewayFailure("invalid_gateway_response", trace_id) from None
         answer = result.answer
-        known = {item.source_id for item in evidence}
+        # The provider sees contiguous fragment numbers, not the caller's source IDs.
+        source_ids = {index: item.source_id for index, item in enumerate(evidence, 1)}
         if (
             result.job_id != job_id
             or result.trace_id != trace_id
             or result.prompt_version != prompt_version
             or answer.kind != task
             or answer.confidence != result.confidence
-            or any(item.source_id not in known for item in answer.items)
+            or any(item.source_id not in source_ids for item in answer.items)
             or any(
-                source not in known for question in answer.questions for source in question.source_ids
+                source not in source_ids
+                for question in answer.questions
+                for source in question.source_ids
             )
         ):
             raise GatewayFailure("invalid_gateway_response", trace_id)
+        for item in answer.items:
+            item.source_id = source_ids[item.source_id]
+        for question in answer.questions:
+            question.source_ids = [source_ids[source] for source in question.source_ids]
         return result
 
     @staticmethod

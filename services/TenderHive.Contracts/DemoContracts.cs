@@ -61,7 +61,9 @@ public sealed record DemoRoleDto(
     string? Model, string? PromptVersion, string? Error);
 
 public sealed record DemoQuestionDto(
-    string QuestionId, string Audience, string? Role, string Question, string Reason, bool Answered);
+    string QuestionId, string Audience, string? Role, string Question, string Reason, bool Answered,
+    string? Answer = null, IReadOnlyList<JsonElement>? Evidence = null,
+    IReadOnlyList<int>? Sources = null);
 
 public sealed record DemoReportDto(
     string Verdict, string Status, bool Preliminary, IReadOnlyList<JsonElement> PriceOptions,

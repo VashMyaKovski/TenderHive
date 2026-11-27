@@ -8,12 +8,12 @@ from uuid import UUID, uuid4, uuid5
 
 import httpx
 from fastapi.testclient import TestClient
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, ValidationError
 from pytest import MonkeyPatch, raises
 
-from contracts.agent_task import AgentResult
+from contracts.agent_task import AgentResult, AgentRole
 from contracts.models import HumanDecision, Job, SolverResult
-from tender_orchestrator import workbench, workbench_flow
+from tender_orchestrator import mvp_flow, workbench, workbench_flow
 from tender_orchestrator.demo_flow import _pdf
 from tender_orchestrator.models import JobView, ReviewCard, SupplyConfirmation
 from tender_orchestrator.workbench_flow import Run, WorkbenchSettings
@@ -194,6 +194,158 @@ def _view(run: Run) -> JobView:
         stage="solve",
         execution_id=uuid4(),
     )
+
+
+async def test_mvp_stops_dependencies_and_keeps_independent_legal(monkeypatch: MonkeyPatch) -> None:
+    run = _run(_shortage_input())
+    run.view = _view(run)
+    calls: list[str] = []
+
+    async def legal(*args: object) -> list[object]:
+        return []
+
+    async def ask(
+        http: httpx.AsyncClient,
+        settings: WorkbenchSettings,
+        view: JobView,
+        role: AgentRole,
+        payload: dict[str, object],
+    ) -> AgentResult:
+        calls.append(role)
+        return AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role=role,
+            status="NEEDS_REVIEW" if role == "extraction" else "DONE",
+            result={
+                "questions": [
+                    {
+                        "audience": "SPECIALIST",
+                        "question": "Уточните количество кондиционеров.",
+                        "reason": "Количество расходится в двух документах.",
+                        "source_ids": [1.0],
+                    }
+                ]
+            }
+            if role == "extraction"
+            else {},
+            evidence=[{"source_id": 1.0, "source": {"text": "Conflicting quantity", "page": 3}}],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+
+    monkeypatch.setattr(mvp_flow, "agent", ask)
+    monkeypatch.setattr(mvp_flow, "_legal_evidence", legal)
+    async with httpx.AsyncClient() as http:
+        await mvp_flow.run_mvp(http, _settings(), run)
+        await mvp_flow.run_mvp(http, _settings(), run)
+    assert calls == ["extraction", "legal"]
+    assert len(run.questions) == 1
+    assert run.questions[0]["sources"] == [1]
+    assert run.questions[0]["evidence"]
+    assert run.snapshot()["phase"] == "awaiting_answers"
+    assert run.snapshot()["status"] == "WAITING_HUMAN"
+    assert run.report is None and not run.artifacts
+
+
+async def test_mvp_answer_is_evidence_and_completed_role_is_cached(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    run = _run(_shortage_input())
+    view = _view(run)
+    run.questions.append(
+        {
+            "question_id": str(uuid4()),
+            "role": "extraction",
+            "status": "ANSWERED",
+            "question": "Сколько единиц?",
+            "answer": "Две единицы.",
+        }
+    )
+    inputs: list[dict[str, object]] = []
+
+    async def ask(
+        http: httpx.AsyncClient,
+        settings: WorkbenchSettings,
+        view: JobView,
+        role: AgentRole,
+        payload: dict[str, object],
+    ) -> AgentResult:
+        inputs.append(payload)
+        return AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role=role,
+            status="DONE",
+            result={},
+            evidence=[],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+
+    monkeypatch.setattr(mvp_flow, "agent", ask)
+    async with httpx.AsyncClient() as http:
+        for _ in range(2):
+            await mvp_flow._call(
+                http,
+                _settings(),
+                run,
+                view,
+                "extraction",
+                {
+                    "evidence": [{"source_id": 7, "text": "Tender", "category": "tender"}],
+                },
+            )
+    assert len(inputs) == 1
+    evidence = inputs[0]["evidence"]
+    assert isinstance(evidence, list)
+    assert evidence[-1]["source_id"] == 8
+    assert "Две единицы" in evidence[-1]["text"]
+
+
+def test_mvp_never_substitutes_one_for_unknown_quantity() -> None:
+    run = _run(_shortage_input())
+    run.facts = None
+    result = AgentResult(
+        task_id=uuid4(),
+        job_id=run.id,
+        agent_role="extraction",
+        status="DONE",
+        result={"items": []},
+        evidence=[],
+        model_calls=[],
+        trace_id=uuid4(),
+    )
+    assert mvp_flow._required_quantity(run, result) is None
+    result.result["items"] = [{"kind": "resource", "value": "2", "unit": "pcs"}]
+    assert mvp_flow._required_quantity(run, result) == Decimal(2)
+
+
+def test_answered_question_does_not_reopen_on_repeated_model_output() -> None:
+    run = _run(_shortage_input())
+    question: dict[str, JsonValue] = {
+        "role": "legal",
+        "question": "Уточните срок оплаты?",
+        "status": "ANSWERED",
+        "answer": "10 дней",
+    }
+    run.questions.append(question)
+    result = AgentResult(
+        task_id=uuid4(),
+        job_id=run.id,
+        agent_role="legal",
+        status="NEEDS_REVIEW",
+        result={
+            "questions": [
+                {"question": "Уточните срок оплаты?", "reason": "Неясен срок", "source_ids": [1.0]}
+            ]
+        },
+        evidence=[],
+        model_calls=[],
+        trace_id=uuid4(),
+    )
+    mvp_flow._questions(result, run, prefix="legal")
+    assert run.questions == [question]
 
 
 def _card(run: Run, *, risk: bool = False) -> ReviewCard:

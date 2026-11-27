@@ -174,6 +174,11 @@ async def _send_agent(http: httpx.AsyncClient, origin: HttpUrl, task: AgentTask)
         )
         async for response in client.send_message(command):
             if response.HasField("task"):
+                if response.task.status.HasField("message"):
+                    for part in get_data_parts(response.task.status.message.parts):
+                        result = AgentResult.model_validate(part)
+                        if result.task_id == task.task_id and result.job_id == task.job_id:
+                            return result
                 for artifact in response.task.artifacts:
                     for part in get_data_parts(artifact.parts):
                         result = AgentResult.model_validate(part)

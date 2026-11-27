@@ -14,6 +14,23 @@ public sealed class DemoRunsTests
     private static readonly UserContext Stranger = new("other-specialist", AppRole.TenderSpecialist);
 
     [Fact]
+    public async Task Assigned_question_is_visible_without_a_legacy_card_and_reviewer_retains_access()
+    {
+        using var fixture = new DemoFixture();
+        var questionId = fixture.OpenQuestion();
+        var run = await fixture.Runs.GetAsync(fixture.Run.Id, Reviewer, CancellationToken.None);
+        Assert.Null(run.Card);
+        Assert.Single(run.Questions!);
+        Assert.Single(await fixture.Runs.ListAsync(Reviewer, CancellationToken.None));
+        var wrongRole = await Assert.ThrowsAsync<ApiException>(() => fixture.Runs.AnswerQuestionAsync(
+            run.Id, new DemoAnswerInput(questionId, "Confirmed"), Owner, CancellationToken.None));
+        Assert.Equal(403, wrongRole.StatusCode);
+        await fixture.Runs.AnswerQuestionAsync(run.Id, new DemoAnswerInput(questionId, "Confirmed"), Reviewer, CancellationToken.None);
+        var restored = await fixture.BuildGateway().GetAsync(run.Id, Reviewer, CancellationToken.None);
+        Assert.True(Assert.Single(restored.Questions!).Answered);
+    }
+
+    [Fact]
     public async Task Only_owner_and_assigned_reviewer_can_read_an_open_run()
     {
         using var fixture = new DemoFixture();
@@ -178,6 +195,15 @@ public sealed class DemoRunsTests
 
         public void CompleteRun() => Run = Run with { Card = null, Status = "DONE", Phase = "done" };
 
+        public string OpenQuestion()
+        {
+            var id = Guid.NewGuid().ToString();
+            Run = Run with { Card = null, Phase = "awaiting_answers", Questions = [
+                new DemoQuestionDto(id, "LAWYER", "legal", "Clarify payment", "Conflicting dates", false)
+            ] };
+            return id;
+        }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -193,6 +219,12 @@ public sealed class DemoRunsTests
                 SubmittedDecision = sent;
                 DecisionCount++;
                 Run = Run with { Card = null, Phase = "running" };
+            }
+            else if (path == $"/api/workbench/runs/{Run.Id:D}/questions/answer")
+            {
+                var answer = await request.Content!.ReadFromJsonAsync<DemoAnswerInput>(JsonContract.Options, ct);
+                Assert.Equal(Assert.Single(Run.Questions!).QuestionId, answer!.QuestionId);
+                Run = Run with { Questions = Run.Questions!.Select(question => question with { Answered = true, Answer = answer.Answer }).ToArray() };
             }
             else if (path == $"/api/workbench/runs/{Run.Id:D}/artifacts/offer.pdf")
             {
