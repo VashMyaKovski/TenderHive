@@ -9,6 +9,66 @@ _ROLE = (
     "Use the language of the evidence. "
 )
 
+_STRUCTURED_RULES = (
+    "Cite only source_id values present in the evidence. Never invent a value, price, "
+    "date, quantity, supplier or document reference. If evidence is missing or "
+    "contradictory, create a question instead of guessing. "
+)
+
+
+def _structured(task: str, instruction: str) -> str:
+    return (
+        _ROLE
+        + _STRUCTURED_RULES
+        + instruction
+        + 'Return {"kind": "'
+        + task
+        + '", "confidence": number, "items": ['
+        '{"source_id": integer, "confidence": number, "text": string, "kind": string|null, '
+        '"value": string|null, "unit": string|null, "mandatory": boolean, '
+        '"assessment": string, "rule_ref": string|null, "severity": string|null, '
+        '"position_id": string|null, "matches": boolean|null, "reason": string, '
+        '"level": string|null, "category": string|null, "mitigation": string|null}], '
+        '"questions": [{"audience": "SPECIALIST"|"LAWYER", "question": string, '
+        '"reason": string, "source_ids": [integer]}], "summary": string, '
+        '"verdict": string|null, "conditions": [string], "narrative": string|null}. '
+    )
+
+
+_STRUCTURED_PROMPTS = {
+    "requirement_extraction": _structured(
+        "requirement_extraction",
+        "Extract the requirements of the selected lot and the general tender conditions. "
+        "Keep the exact wording and numeric value of each requirement in text and value. "
+        "Mark contradictory or unclear requirements with a question to a specialist.",
+    ),
+    "legal_review": _structured(
+        "legal_review",
+        "Review the supplied clauses against the supplied approved legal rules. "
+        "Every finding must cite the clause source_id and the rule_ref when a rule applies. "
+        "Use severity mandatory_breach only for an explicit breach of a mandatory rule. "
+        "Ask the lawyer when the legal basis is absent or contradictory.",
+    ),
+    "supply_matching": _structured(
+        "supply_matching",
+        "Match each tender position to supplier offers. Every match must reference a "
+        "source_id of an actual CSV offer row. Never introduce an offer that is not in "
+        "the evidence. Set matches=false and ask a specialist when characteristics, "
+        "quantity or delivery time are ambiguous.",
+    ),
+    "risk_review": _structured(
+        "risk_review",
+        "Summarise the verified checks and explain the material risks and participation "
+        "conditions. Use only verified results as evidence. Do not replace the final "
+        "verdict when a mandatory restriction is breached.",
+    ),
+    "report_narrative": _structured(
+        "report_narrative",
+        "Write a coherent report narrative from the verified results. Do not change any "
+        "figure, supplier or conclusion. Put the whole narrative into the narrative field.",
+    ),
+}
+
 PROMPTS = MappingProxyType(
     {
         "v1": MappingProxyType(
@@ -25,6 +85,7 @@ PROMPTS = MappingProxyType(
                 "vision": _ROLE
                 + 'Return {"text": string, "confidence": number} with observed text and layout. '
                 "Mark unreadable sections explicitly.",
+                **_STRUCTURED_PROMPTS,
             }
         ),
         "v3": MappingProxyType(
@@ -42,6 +103,7 @@ PROMPTS = MappingProxyType(
                 "vision": _ROLE
                 + 'Return {"text": string, "confidence": number} with observed text and layout. '
                 "Preserve redaction placeholders. Mark unreadable text without guessing.",
+                **_STRUCTURED_PROMPTS,
             }
         ),
     }

@@ -557,6 +557,21 @@ class JobStore:
             if await self._received(job_id, body.execution_id, "solver", data):
                 return
             result = body.result
+            job = Job.model_validate(row["request"]["job"])
+            if result.job_id != job_id or result.kb_version != job.kb_version:
+                raise WorkflowError("result_mismatch")
+            if job.skip_reviews:
+                # MVP jobs expose questions on the dashboard instead of HITL review cards.
+                await self._connection.execute(
+                    "UPDATE jobs SET solver_result = %s, pending_reasons = '{}' WHERE job_id = %s",
+                    (Jsonb(result.model_dump(mode="json")), job_id),
+                )
+                await self._save_receipt(job_id, body.execution_id, "solver", data)
+                await self._stage_event(job_id, "solve", "DONE")
+                await self._transition(
+                    job_id, "awaiting_artifacts", "artifacts", execution_id=uuid4()
+                )
+                return
             negative_margin = (
                 isinstance(result.estimate, Estimate) and result.estimate.margin_percent < 0
             )
@@ -576,9 +591,6 @@ class JobStore:
             }
             if not (early_loss or solving) or row["execution_id"] != body.execution_id:
                 raise WorkflowError("stage_conflict")
-            job = Job.model_validate(row["request"]["job"])
-            if result.job_id != job_id or result.kb_version != job.kb_version:
-                raise WorkflowError("result_mismatch")
             if any(item.kb_version != job.kb_version for item in result.artifacts):
                 raise WorkflowError("result_mismatch")
             mandatory = {item.requirement_id for item in result.requirements if item.mandatory}
@@ -713,6 +725,7 @@ class JobStore:
                 "execution_id"
             ] != body.execution_id:
                 raise WorkflowError("stage_conflict")
+            job = Job.model_validate(row["request"]["job"])
             approval = await (
                 await self._connection.execute(
                     """
@@ -723,7 +736,9 @@ class JobStore:
                 )
             ).fetchone()
             result = SolverResult.model_validate(row["solver_result"])
-            if approval is None or result.status != "READY":
+            if approval is None and not job.no_final_approval:
+                raise WorkflowError("stage_conflict")
+            if result.status != "READY" and not job.skip_reviews:
                 raise WorkflowError("stage_conflict")
             if any(item.kb_version != result.kb_version for item in artifacts):
                 raise WorkflowError("result_mismatch")

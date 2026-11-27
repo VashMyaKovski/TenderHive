@@ -20,7 +20,7 @@ _REDACTIONS = (
         "ORGANIZATION",
         re.compile(
             r"(?i)\b(?:юр(?:идический)?\.? адрес|наименование организации|organization)"
-            r"\s*[:=]\s*[^\n;]+|\b(?:ООО|ОДО|ОАО|ЗАО|УП|ИП|LLC|LTD)\s*[«\"]?[^\n;,.»\"]+[»\"]?"
+            r"\s*[:=]\s*[^\n;]+|\b(?:ООО|ОДО|ОАО|ЗАО|УП|ИП|LLC|LTD)\b\s*[«\"]?[^\n;,.»\"]+[»\"]?"
         ),
     ),
     (
@@ -48,6 +48,16 @@ _REDACTIONS = (
     ),
 )
 
+_EVIDENCE_PATTERNS = (
+    _REDACTIONS[0][1],
+    _REDACTIONS[1][1],
+    re.compile(
+        r"(?i)\b(?:iban|swift|bic|бик|расч[её]тный сч[её]т|банковский сч[её]т|унп|инн|огрн|"
+        r"регистрационный номер|tax id|registration number)\s*[:=]\s*[^\n;]+"
+        r"|\bBY\d{2}(?:\s*[A-Z0-9]){24}\b"
+    ),
+)
+
 _UNCLASSIFIED = re.compile(
     r"(?i)\b(?:[a-zа-я]{2}\s*\d{7}|(?:[a-z]{2}\d{2})(?:[ -]*[a-z\d]){16,30})\b"
     r"|\b(?:фио|паспорт|унп|iban|swift|личный номер|расч[её]тный сч[её]т)\s+(?=\w)"
@@ -58,6 +68,27 @@ _UNCLASSIFIED = re.compile(
 
 def redact_public_text(text: str) -> str:
     return mask_public_text(text)[0]
+
+
+def mask_evidence_text(text: str) -> str:
+    """Mask identities and accounts but keep commercial quantities, prices and dates.
+
+    Structured analysis needs the values themselves to check evidence after the call;
+    dropping them would make every number unverifiable.
+    """
+    normalized = unicodedata.normalize("NFKC", text).replace("\r\n", "\n").replace("\r", "\n")
+    normalized = "".join(
+        char
+        for char in normalized
+        if unicodedata.category(char) not in {"Cf", "Cc"} or char == "\n" or char == "\t"
+    )
+    for pattern in _EVIDENCE_PATTERNS:
+        normalized = pattern.sub("[REDACTED]", normalized)
+    if any(pattern.search(normalized) for pattern in _EVIDENCE_PATTERNS):
+        raise GatewayError(Failure.UNSAFE_CONTEXT)
+    if not normalized.strip():
+        raise GatewayError(Failure.UNSAFE_CONTEXT)
+    return normalized.strip()
 
 
 def mask_public_text(text: str) -> tuple[str, tuple[tuple[str, str], ...]]:

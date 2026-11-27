@@ -8,22 +8,41 @@ from contracts.agent_task import (
     DocumentAgentTask,
     EstimateAgentTask,
     EstimateInput,
+    EvidenceDocumentInput,
+    EvidenceExtractionInput,
+    EvidenceInput,
+    EvidenceLegalInput,
+    EvidenceRiskInput,
+    EvidenceSupplyInput,
     ExtractionAgentTask,
     ExtractionInput,
     LegalAgentTask,
     LegalInput,
+    ModelCall,
     ResourceAgentTask,
     ResourceInput,
+    RiskAgentTask,
     SupplyAgentTask,
     SupplyInput,
     TypedAgentTask,
 )
+from tender_agents.gateway import GatewayFailure, ModelGateway, StructuredResponse, StructuredTask
 
 type Evidence = list[dict[str, JsonValue]]
-type Findings = tuple[dict[str, JsonValue], Evidence, bool]
+type Findings = tuple[dict[str, JsonValue], Evidence, bool, list[ModelCall]]
 type AnalysisTask = (
-    ExtractionAgentTask | LegalAgentTask | ResourceAgentTask | EstimateAgentTask | SupplyAgentTask
+    ExtractionAgentTask
+    | LegalAgentTask
+    | ResourceAgentTask
+    | EstimateAgentTask
+    | SupplyAgentTask
+    | RiskAgentTask
 )
+type EvidenceTask = (
+    ExtractionAgentTask | LegalAgentTask | SupplyAgentTask | DocumentAgentTask | RiskAgentTask
+)
+
+_MIN_CONFIDENCE = 0.6
 
 
 def finding_result(
@@ -31,6 +50,7 @@ def finding_result(
     result: dict[str, JsonValue],
     evidence: Evidence,
     status: Literal["DONE", "NEEDS_REVIEW", "FAILED"],
+    model_calls: list[ModelCall] | None = None,
 ) -> AgentResult:
     return AgentResult(
         task_id=task.task_id,
@@ -39,24 +59,135 @@ def finding_result(
         status=status,
         result=result,
         evidence=evidence,
-        model_calls=[],
+        model_calls=model_calls or [],
         trace_id=task.trace_id,
     )
 
 
-def analyze(task: AnalysisTask) -> AgentResult:
+async def _structured(
+    task: EvidenceTask,
+    data: EvidenceInput,
+    gateway: ModelGateway,
+    model_task: StructuredTask,
+) -> Findings:
+    try:
+        response: StructuredResponse = await gateway.invoke_structured(
+            model_task, task.job_id, task.trace_id, data.prompt_version, data.evidence
+        )
+    except GatewayFailure as error:
+        if error.code not in {
+            "invalid_provider_response",
+            "invalid_gateway_response",
+            "provider_rejected",
+            "provider_unavailable",
+            "provider_timeout",
+            "gateway_timeout",
+        }:
+            raise
+        # Keep verified evidence and ask a person instead of inventing an answer.
+        return (
+            {
+                "kind": model_task,
+                "summary": "Автоматический разбор недоступен.",
+                "items": [],
+                "questions": [
+                    {
+                        "audience": "SPECIALIST",
+                        "question": "Проверьте данные вручную: модель вернула некорректный ответ.",
+                        "reason": error.code,
+                        "source_ids": [data.evidence[0].source_id],
+                    }
+                ],
+            },
+            [{"source_id": item.source_id, "category": item.category} for item in data.evidence],
+            True,
+            [],
+        )
+    answer = response.answer
+    sources = {item.source_id: item for item in data.evidence}
+    evidence: Evidence = [
+        {
+            "source_id": item.source_id,
+            "category": item.category,
+            "source": item.model_dump(mode="json"),
+        }
+        for item in answer.items
+        if item.source_id in sources
+    ]
+    for question in answer.questions:
+        for source_id in question.source_ids:
+            if source_id in sources:
+                evidence.append({"source_id": source_id, "kind": "question", "question": question.question})
+    result: dict[str, JsonValue] = {
+        "kind": answer.kind,
+        "summary": answer.summary,
+        "confidence": answer.confidence,
+        "items": [item.model_dump(mode="json") for item in answer.items],
+        "questions": [question.model_dump(mode="json") for question in answer.questions],
+    }
+    if answer.verdict is not None:
+        result["verdict"] = answer.verdict
+    if answer.conditions:
+        result["conditions"] = answer.conditions
+    if answer.narrative is not None:
+        result["narrative"] = answer.narrative
+    review = bool(answer.questions) or answer.confidence < _MIN_CONFIDENCE
+    calls = [
+        ModelCall(
+            trace_id=task.trace_id,
+            model_version=response.model_version,
+            prompt_version=response.prompt_version,
+        )
+    ]
+    return result, evidence, review, calls
+
+
+async def analyze(task: AnalysisTask | DocumentAgentTask, gateway: ModelGateway) -> AgentResult:
     match task:
-        case ExtractionAgentTask(input=data):
-            result, evidence, review = _extract(data)
-        case LegalAgentTask(input=data):
-            result, evidence, review = _legal(data)
+        case ExtractionAgentTask(input=EvidenceExtractionInput() as data):
+            result, evidence, review, calls = await _structured(
+                task, data, gateway, "requirement_extraction"
+            )
+        case LegalAgentTask(input=EvidenceLegalInput() as data):
+            result, evidence, review, calls = await _structured(task, data, gateway, "legal_review")
+        case SupplyAgentTask(input=EvidenceSupplyInput() as data):
+            result, evidence, review, calls = await _structured(
+                task, data, gateway, "supply_matching"
+            )
+            review = review or _supply_conflicts(result, data)
+        case DocumentAgentTask(input=EvidenceDocumentInput() as data):
+            result, evidence, review, calls = await _structured(
+                task, data, gateway, "report_narrative"
+            )
+        case RiskAgentTask(input=EvidenceRiskInput() as data):
+            result, evidence, review, calls = await _structured(task, data, gateway, "risk_review")
+        case ExtractionAgentTask(input=ExtractionInput() as data):
+            result, evidence, review, calls = _extract(data)
+        case LegalAgentTask(input=LegalInput() as data):
+            result, evidence, review, calls = _legal(data)
         case ResourceAgentTask(input=data):
-            result, evidence, review = _resource(data)
+            result, evidence, review, calls = _resource(data)
         case EstimateAgentTask(input=data):
-            result, evidence, review = _estimate(data)
-        case SupplyAgentTask(input=data):
-            result, evidence, review = _supply(data)
-    return finding_result(task, result, evidence, "NEEDS_REVIEW" if review else "DONE")
+            result, evidence, review, calls = _estimate(data)
+        case SupplyAgentTask(input=SupplyInput() as data):
+            result, evidence, review, calls = _supply(data)
+        case _:
+            raise GatewayFailure("invalid_request", task.trace_id)
+    return finding_result(
+        task, result, evidence, "NEEDS_REVIEW" if review else "DONE", calls
+    )
+
+
+def _supply_conflicts(result: dict[str, JsonValue], data: EvidenceSupplyInput) -> bool:
+    """Do not accept an LLM match that the supplied offer data cannot support."""
+    by_source = {item.source_id: item for item in data.evidence}
+    for raw in result.get("items", []):
+        if not isinstance(raw, dict) or raw.get("matches") is not True:
+            continue
+        source = by_source.get(raw.get("source_id"))  # type: ignore[arg-type]
+        if source is None or not source.text.strip():
+            return True
+    return False
 
 
 def _extract(data: ExtractionInput) -> Findings:
@@ -75,6 +206,7 @@ def _extract(data: ExtractionInput) -> Findings:
             for item in data.requirements
         ],
         not requirements or bool(review_ids),
+        [],
     )
 
 
@@ -91,6 +223,7 @@ def _legal(data: LegalInput) -> Findings:
             ),
         ],
         review,
+        [],
     )
 
 
@@ -115,7 +248,7 @@ def _resource(data: ResourceInput) -> Findings:
         evidence.append(
             {"position_id": position.position_id, "source": position.source.model_dump(mode="json")}
         )
-    return {"resources": positions}, evidence, review
+    return {"resources": positions}, evidence, review, []
 
 
 def _estimate(data: EstimateInput) -> Findings:
@@ -164,6 +297,7 @@ def _estimate(data: EstimateInput) -> Findings:
         },
         evidence,
         below_threshold,
+        [],
     )
 
 
@@ -201,12 +335,18 @@ def _supply(data: SupplyInput) -> Findings:
         evidence.append(
             {"position_id": position.position_id, "source": position.source.model_dump(mode="json")}
         )
-    return {"positions": positions}, evidence, review
+    return {"positions": positions}, evidence, review, []
 
 
 def approved_handoff(task: DocumentAgentTask) -> bool:
-    result = task.input.solver_result
-    approval = task.input.approval
+    if isinstance(task.input, EvidenceDocumentInput):
+        return task.input.solver_result.job_id == task.job_id
+    result = task.input.solver_result if hasattr(task.input, "solver_result") else None
+    approval = getattr(task.input, "approval", None)
+    if result is None:
+        return False
+    if approval is None:
+        return result.status == "READY" and bool(getattr(task.input, "narrative", None))
     return (
         result.job_id == approval.job_id == task.job_id
         and result.kb_version == task.kb_version

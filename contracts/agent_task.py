@@ -4,8 +4,23 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue, StringConstraints, model_validator
 
-from contracts.models import HumanDecision, Requirement, SolverResult, UtcDatetime
-from contracts.risk_task_v1 import Contract, Identifier, RiskInput, SourceReference, Text
+from contracts.docintel_v1 import SourceReference as DocumentSource
+from contracts.models import (
+    DocumentCategory,
+    HumanDecision,
+    QuestionAudience,
+    Requirement,
+    SolverResult,
+    UtcDatetime,
+)
+from contracts.risk_task_v1 import (
+    Confidence,
+    Contract,
+    Identifier,
+    RiskInput,
+    SourceReference,
+    Text,
+)
 
 type AgentRole = Literal[
     "risk", "legal", "resource", "estimate", "supply", "extraction", "document"
@@ -18,6 +33,128 @@ type Margin = Annotated[Decimal, Field(ge=-100, le=100, max_digits=7, decimal_pl
 type Supplier = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]
+# A2A carries numbers through a protobuf Struct, so integral floats must be accepted.
+type SourceId = Annotated[int, Field(ge=1)]
+type RequirementKind = Literal[
+    "penalty", "deadline", "security", "qualification", "resource", "financial", "other"
+]
+
+
+class EvidenceItem(Contract):
+    """A numbered piece of evidence sent to a model; the number is stable after masking."""
+
+    source_id: SourceId
+    text: Text
+    category: DocumentCategory
+    document_id: UUID | None = None
+    page: int | None = None
+    csv_row: int | None = None
+    source: DocumentSource | None = None
+
+
+class QuestionDraft(Contract):
+    audience: QuestionAudience
+    question: Text
+    reason: Text
+    source_ids: Annotated[list[SourceId], Field(max_length=24)] = Field(default_factory=list)
+
+
+class ExtractedRequirementDraft(Contract):
+    source_id: SourceId
+    text: Text
+    kind: RequirementKind
+    mandatory: bool = False
+    value: str | None = None
+    unit: str | None = None
+    confidence: Confidence
+
+
+class ExtractionResult(Contract):
+    items: Annotated[list[ExtractedRequirementDraft], Field(max_length=200)] = Field(
+        default_factory=list
+    )
+    questions: Annotated[list[QuestionDraft], Field(max_length=50)] = Field(default_factory=list)
+    summary: str = ""
+
+
+class LegalFindingDraft(Contract):
+    source_id: SourceId
+    assessment: Text
+    rule_ref: str | None = None
+    severity: Literal["mandatory_breach", "recommendation", "unclear"] = "unclear"
+
+
+class LegalResult(Contract):
+    findings: Annotated[list[LegalFindingDraft], Field(max_length=100)] = Field(
+        default_factory=list
+    )
+    questions: Annotated[list[QuestionDraft], Field(max_length=50)] = Field(default_factory=list)
+    summary: str = ""
+
+
+class SupplyMatchDraft(Contract):
+    position_id: Identifier
+    source_id: SourceId
+    matches: bool
+    reason: str = ""
+    confidence: Confidence = 0
+
+
+class SupplyResult(Contract):
+    matches: Annotated[list[SupplyMatchDraft], Field(max_length=200)] = Field(
+        default_factory=list
+    )
+    questions: Annotated[list[QuestionDraft], Field(max_length=50)] = Field(default_factory=list)
+    summary: str = ""
+
+
+class RiskFindingDraft(Contract):
+    source_ids: list[SourceId]
+    category: str
+    level: str
+    basis: str
+    mitigation: str | None = None
+
+
+class RiskReviewResult(Contract):
+    risks: Annotated[list[RiskFindingDraft], Field(max_length=100)] = Field(default_factory=list)
+    conditions: list[str] = Field(default_factory=list)
+    verdict: Literal["PARTICIPATE", "PARTICIPATE_WITH_CONDITIONS", "NOT_PARTICIPATE"]
+    questions: Annotated[list[QuestionDraft], Field(max_length=50)] = Field(default_factory=list)
+    summary: str = ""
+
+
+class DocumentResult(Contract):
+    narrative: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
+
+
+class EvidenceInput(Contract):
+    """Evidence-based input for roles that analyse text with an LLM."""
+
+    evidence: Annotated[list[EvidenceItem], Field(min_length=1, max_length=24)]
+    lot_id: Identifier | None = None
+    prompt_version: Identifier = "v1"
+
+
+class EvidenceExtractionInput(EvidenceInput):
+    pass
+
+
+class EvidenceLegalInput(EvidenceInput):
+    pass
+
+
+class EvidenceSupplyInput(EvidenceInput):
+    pass
+
+
+class EvidenceRiskInput(EvidenceInput):
+    pass
+
+
+class EvidenceDocumentInput(EvidenceInput):
+    solver_result: SolverResult
+    narrative: str | None = None
 
 
 class _TaskHeader(Contract):
@@ -123,22 +260,29 @@ def _check_positions(
 
 class DocumentInput(Contract):
     solver_result: SolverResult
-    approval: HumanDecision
+    approval: HumanDecision | None = None
+    narrative: str | None = None
+
+    @model_validator(mode="after")
+    def validate_handoff(self) -> DocumentInput:
+        if self.approval is None and not self.narrative:
+            raise ValueError("a document task requires an approval or a verified narrative")
+        return self
 
 
 class RiskAgentTask(_TaskHeader):
     agent_role: Literal["risk"]
-    input: RiskInput
+    input: RiskInput | EvidenceRiskInput
 
 
 class ExtractionAgentTask(_TaskHeader):
     agent_role: Literal["extraction"]
-    input: ExtractionInput
+    input: ExtractionInput | EvidenceExtractionInput
 
 
 class LegalAgentTask(_TaskHeader):
     agent_role: Literal["legal"]
-    input: LegalInput
+    input: LegalInput | EvidenceLegalInput
 
 
 class ResourceAgentTask(_TaskHeader):
@@ -153,12 +297,12 @@ class EstimateAgentTask(_TaskHeader):
 
 class SupplyAgentTask(_TaskHeader):
     agent_role: Literal["supply"]
-    input: SupplyInput
+    input: SupplyInput | EvidenceSupplyInput
 
 
 class DocumentAgentTask(_TaskHeader):
     agent_role: Literal["document"]
-    input: DocumentInput
+    input: DocumentInput | EvidenceDocumentInput
 
 
 type TypedAgentTask = Annotated[

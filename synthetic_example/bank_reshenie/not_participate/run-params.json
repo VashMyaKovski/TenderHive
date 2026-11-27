@@ -1,0 +1,16 @@
+{
+  "title": "Банк «Решение» — кондиционеры и монтаж, лот 1 (отказ)",
+  "lot_id": "lot-1",
+  "budget_byn": "1500",
+  "target_margin_percent": "20",
+  "manual_facts": {
+    "quantity": "2",
+    "offer_validity_workdays": 90,
+    "unit_cost": "950",
+    "offer_price": "1500",
+    "available_quantity": "0",
+    "penalty_daily_percent": "2",
+    "delivery_deadline": "2026-12-04"
+  },
+  "context": "Срок монтажа 30 рабочих дней вместо 5, оплата 100% предоплатой вместо 50/50, штраф 2% в день без ограничения, гарантия 6 месяцев вместо 4 лет."
+}

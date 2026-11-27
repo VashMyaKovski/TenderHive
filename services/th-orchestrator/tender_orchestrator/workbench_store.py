@@ -1,4 +1,6 @@
 import asyncio
+from dataclasses import field
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -19,6 +21,17 @@ from tender_orchestrator.workbench_inputs import DecisionInput, Facts, Upload
 type Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 
+def _json_safe(value: JsonValue) -> JsonValue:
+    """Drop NULs and lone surrogates that PostgreSQL jsonb cannot store."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8", "ignore")
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    return value
+
+
 class RunState(Contract):
     id: UUID
     created_at: UtcDatetime
@@ -36,6 +49,17 @@ class RunState(Contract):
     error: str | None
     messages: list[dict[str, JsonValue]]
     artifacts: dict[str, Digest]
+    lot_id: str = "uploaded-lot"
+    offers_upload: Document | None = None
+    stock_upload: Document | None = None
+    no_own_stock: bool = False
+    budget: Decimal | None = None
+    target_margin: Decimal | None = None
+    role_results: dict[str, AgentResult] = field(default_factory=dict)
+    questions: list[dict[str, JsonValue]] = field(default_factory=list)
+    report: dict[str, JsonValue] | None = None
+    stage_errors: dict[str, str] = field(default_factory=dict)
+    attempt: int = 0
 
 
 class WorkbenchStore:
@@ -50,7 +74,11 @@ class WorkbenchStore:
 
     async def save(self, run: Run) -> None:
         artifacts = {name: sha256(data).hexdigest() for name, data in run.artifacts.items()}
-        uploads = [*run.uploads, run.normalization]
+        uploads = [
+            *run.uploads,
+            run.normalization,
+            *(item for item in (run.offers_upload, run.stock_upload) if item is not None),
+        ]
         files = {item.document.checksum: item.data for item in uploads}
         files.update({digest: run.artifacts[name] for name, digest in artifacts.items()})
         await asyncio.to_thread(self._write, run.id, files)
@@ -71,6 +99,17 @@ class WorkbenchStore:
             error=run.error,
             messages=run.messages,
             artifacts=artifacts,
+            lot_id=run.lot_id,
+            offers_upload=run.offers_upload.document if run.offers_upload else None,
+            stock_upload=run.stock_upload.document if run.stock_upload else None,
+            no_own_stock=run.no_own_stock,
+            budget=run.budget,
+            target_margin=run.target_margin,
+            role_results=run.role_results,
+            questions=run.questions,
+            report=run.report,
+            stage_errors=run.stage_errors,
+            attempt=run.attempt,
         )
         async with self._database.connect() as connection:
             await connection.execute(
@@ -80,7 +119,7 @@ class WorkbenchStore:
                 ON CONFLICT (run_id) DO UPDATE
                 SET pending = EXCLUDED.pending, snapshot = EXCLUDED.snapshot
                 """,
-                (run.id, run.created_at, run.pending, Jsonb(state.model_dump(mode="json"))),
+                (run.id, run.created_at, run.pending, Jsonb(_json_safe(state.model_dump(mode="json")))),
             )
 
     async def get(self, run_id: UUID) -> Run | None:
@@ -126,6 +165,13 @@ class WorkbenchStore:
         def upload(document: Document) -> Upload:
             return Upload(document, (directory / document.checksum).read_bytes())
 
+        offers = upload(item.offers_upload) if item.offers_upload is not None else None
+        if offers is not None:
+            offers = Upload(offers.document, offers.data, "supplier_offers")
+        stock = upload(item.stock_upload) if item.stock_upload is not None else None
+        if stock is not None:
+            stock = Upload(stock.document, stock.data, "own_stock")
+
         return Run(
             id=item.id,
             title=item.title,
@@ -146,4 +192,15 @@ class WorkbenchStore:
             pending=item.pending,
             pending_decision=item.pending_decision,
             save=self.save,
+            lot_id=item.lot_id,
+            offers_upload=offers,
+            stock_upload=stock,
+            no_own_stock=item.no_own_stock,
+            budget=item.budget,
+            target_margin=item.target_margin,
+            role_results=item.role_results,
+            questions=item.questions,
+            report=item.report,
+            stage_errors=item.stage_errors,
+            attempt=item.attempt,
         )

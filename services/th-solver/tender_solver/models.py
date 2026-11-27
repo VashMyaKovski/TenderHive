@@ -3,9 +3,10 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
+from pydantic import Field, JsonValue, model_validator
+
 from contracts.agent_task import AgentResult, PositiveQuantity, Quantity
 from contracts.models import Contract, NonEmpty, Requirement, UtcDatetime
-from pydantic import Field, JsonValue, model_validator
 
 type Scalar = str | int | float | bool | None
 type Number = Annotated[Decimal, Field(allow_inf_nan=False)]
@@ -34,6 +35,18 @@ class SupplyConfirmation(Contract):
     additional_cost: Quantity
 
 
+class Purchase(Contract):
+    """One supplier line used to cover a shortage; costs apply to the whole line."""
+
+    supplier: NonEmpty
+    quantity: PositiveQuantity
+    unit_price: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)]
+    delivery_cost: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] = Decimal(0)
+    additional_cost: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] = Decimal(0)
+    delivery_date: date | None = None
+    source: NonEmpty
+
+
 class Position(Contract):
     position_id: NonEmpty
     description: NonEmpty
@@ -44,6 +57,7 @@ class Position(Contract):
     offer_total_price: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] | None = None
     supply_deadline: UtcDatetime | None = None
     supply_confirmation: SupplyConfirmation | None = None
+    purchases: list[Purchase] = Field(default_factory=list)
     alternatives: list[JsonValue]
 
 
@@ -51,6 +65,8 @@ class Profile(Contract):
     regime: NonEmpty
     task_class: NonEmpty
     positions: list[Position]
+    target_margin_percent: Annotated[Decimal, Field(ge=0, lt=100, allow_inf_nan=False)] | None = None
+    budget_byn: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] | None = None
 
 
 class SolveRequest(Contract):

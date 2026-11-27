@@ -17,7 +17,8 @@ async def verify_package(
     receipt: ArtifactReceipt,
     max_bytes: int,
 ) -> bool:
-    if len(receipt.artifacts) != 3:
+    expected = 3 if receipt.contract_version == 1 else 2
+    if len(receipt.artifacts) != expected:
         return False
     for item in receipt.artifacts:
         match = fullmatch(_ARTIFACT_PATH, item.file_path)

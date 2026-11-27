@@ -111,6 +111,12 @@ public sealed class GatewayClient
     public Task<DemoRunDto> RetryDemoExtractionAsync(Guid id, CancellationToken ct) =>
         SendAsync<DemoRunDto>(HttpMethod.Post, $"api/demo/runs/{id}/extraction/retry", new { }, ct);
 
+    public Task<DemoRunDto> AnswerDemoQuestionAsync(Guid id, DemoAnswerInput input, CancellationToken ct) =>
+        SendAsync<DemoRunDto>(HttpMethod.Post, $"api/demo/runs/{id}/questions/answer", input, ct);
+
+    public Task<DemoRunDto> RetryDemoRoleAsync(Guid id, DemoRetryInput input, CancellationToken ct) =>
+        SendAsync<DemoRunDto>(HttpMethod.Post, $"api/demo/runs/{id}/retry", input, ct);
+
     public async Task<(byte[] Bytes, string ContentType)> DownloadDemoArtifactAsync(
         Guid id, string name, CancellationToken ct)
     {

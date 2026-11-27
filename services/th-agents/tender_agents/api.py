@@ -130,7 +130,8 @@ class Executor(AgentExecutor):
                     request = _TASK_INPUT.validate_python(data)
                 else:
                     request = RiskTaskV1.model_validate(data)
-            except ValidationError:
+            except ValidationError as error:
+                _LOG.warning("a2a_invalid_request errors=%s", error.errors(include_input=False, include_context=False))
                 raise GatewayFailure("invalid_request", trace_id) from None
             if isinstance(request, DocumentAgentTask):
                 headers = context.call_context.state.get("headers", {})

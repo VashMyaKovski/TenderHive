@@ -1,0 +1,16 @@
+{
+  "title": "Банк «Решение» — кондиционеры и монтаж, лот 1 (участие рекомендуется)",
+  "lot_id": "lot-1",
+  "budget_byn": "6000",
+  "target_margin_percent": "20",
+  "manual_facts": {
+    "quantity": "2",
+    "offer_validity_workdays": 90,
+    "unit_cost": "950",
+    "offer_price": "2375",
+    "available_quantity": "2",
+    "penalty_daily_percent": "0.15",
+    "delivery_deadline": "2026-12-04"
+  },
+  "context": "Два кондиционера и монтаж. Срок 5 рабочих дней, оплата 50/50, гарантия 4 года на оборудование и 5 лет на монтаж. Штраф 0,15% в день, но не более 5% от цены договора."
+}

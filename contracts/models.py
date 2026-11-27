@@ -31,6 +31,12 @@ type DecisionValue = Literal["APPROVED", "REJECTED", "NEEDS_INFO"]
 type NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 type Checksum = Annotated[str, StringConstraints(pattern=r"^[a-fA-F0-9]{64}$")]
 type Confidence = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+type DocumentCategory = Literal["tender", "supplier_offers", "own_stock", "legal", "normalization"]
+type QuestionAudience = Literal["SPECIALIST", "LAWYER"]
+type QuestionStatus = Literal["OPEN", "ANSWERED", "CANCELLED"]
+type AnalysisRole = Literal[
+    "risk", "legal", "resource", "estimate", "supply", "extraction", "document"
+]
 
 
 def _utc(value: datetime) -> datetime:
@@ -67,6 +73,51 @@ class LegacyDocument(Contract):
     source: NonEmpty
 
 
+class ClarificationQuestion(Contract):
+    """A question shown to a specialist or a lawyer while other checks continue."""
+
+    question_id: UUID
+    job_id: UUID
+    audience: QuestionAudience
+    role: AnalysisRole | None
+    question: NonEmpty
+    reason: NonEmpty
+    sources: list[JsonValue] = Field(default_factory=list)
+    status: QuestionStatus = "OPEN"
+    answer: JsonValue = None
+    answered_at: UtcDatetime | None = None
+
+
+class RoleVerification(Contract):
+    """Card of one of the seven roles shown on the dashboard."""
+
+    role: AnalysisRole
+    status: Literal["PENDING", "RUNNING", "DONE", "NEEDS_REVIEW", "FAILED"]
+    summary: str = ""
+    evidence: list[JsonValue] = Field(default_factory=list)
+    sources: list[JsonValue] = Field(default_factory=list)
+    model_version: str | None = None
+    prompt_version: str | None = None
+    duration_ms: int | None = None
+    error: str | None = None
+
+
+class PriceOption(Contract):
+    """A price derived from the same verified cost, used when margin and budget differ."""
+
+    kind: Literal["target_margin", "within_budget"]
+    price: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+    margin_percent: Annotated[Decimal, Field(allow_inf_nan=False)]
+
+
+class LotSelection(Contract):
+    """One job analyses exactly one lot; common tender conditions apply to it."""
+
+    lot_id: NonEmpty
+    lot_title: NonEmpty | None = None
+    external_ref: NonEmpty | None = None
+
+
 class Job(Contract):
     job_id: UUID
     idempotency_key: NonEmpty
@@ -80,6 +131,15 @@ class Job(Contract):
     documents: list[Document | LegacyDocument]
     profile_ref: NonEmpty
     trace_id: UUID | None = None
+    lot: LotSelection | None = None
+    document_categories: dict[UUID, DocumentCategory] = Field(default_factory=dict)
+    own_stock_absent: bool = False
+    questions: list[ClarificationQuestion] = Field(default_factory=list)
+    verification: list[RoleVerification] = Field(default_factory=list)
+    preliminary: bool = False
+    price_options: list[PriceOption] = Field(default_factory=list)
+    no_final_approval: bool = False
+    skip_reviews: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -197,6 +257,9 @@ class SolverResult(Contract):
     explanation: Explanation
     artifacts: list[Artifact]
     stop_reasons: list[StopReason]
+    lot_id: NonEmpty | None = None
+    preliminary: bool = False
+    price_options: list[PriceOption] = Field(default_factory=list)
 
 
 class HumanDecision(Contract):

@@ -26,6 +26,22 @@ def request_for(task: Task, context: list[dict[str, object]]) -> InferenceReques
     )
 
 
+def test_evidence_text_keeps_numbers_for_verification() -> None:
+    request = request_for(
+        "requirement_extraction",
+        [
+            {
+                "type": "evidence_text",
+                "text": "Поставщик А: 996 упаковок по 4.20 BYN, поставка 2026-12-01. "
+                "ФИО: Иванов Иван",
+            }
+        ],
+    )
+    prepared = prepare_context(request)
+    assert "996 упаковок по 4.20 BYN" in prepared.texts[0]
+    assert "[REDACTED]" in prepared.texts[0]
+
+
 def test_masks_categories_and_omits_typed_private_fields() -> None:
     request = request_for(
         "document_draft",

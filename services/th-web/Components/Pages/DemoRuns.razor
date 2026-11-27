@@ -43,6 +43,41 @@
                         <label for="demo-title">Название закупки</label>
                         <input id="demo-title" maxlength="180" @bind="title" required />
 
+                        <label for="demo-lot">Номер лота</label>
+                        <input id="demo-lot" maxlength="100" @bind="lotId" required />
+
+                        <div class="demo-file">
+                            <label for="demo-offers">Предложения поставщиков — CSV</label>
+                            <InputFile id="demo-offers" OnChange="args => ReadCsvAsync(args, offerFiles)" accept=".csv" disabled="@(busy || readingFiles)" />
+                            @if (offerFiles.Count > 0)
+                            {
+                                <p class="muted hint">@offerFiles[0].Name</p>
+                            }
+                            <p class="muted hint">Шаблон: supplier,product,unit,quantity,unit_price_byn,delivery_cost_byn,additional_cost_byn,offer_date,valid_until,delivery_date,characteristics,currency</p>
+                        </div>
+
+                        <div class="demo-file">
+                            <label for="demo-stock">Наши остатки и себестоимость — CSV</label>
+                            <InputFile id="demo-stock" OnChange="args => ReadCsvAsync(args, stockFiles)" accept=".csv" disabled="@(busy || readingFiles || noOwnStock)" />
+                            <label class="check"><input type="checkbox" @bind="noOwnStock" disabled="@(busy || readingFiles)" /> Собственных остатков нет</label>
+                            @if (stockFiles.Count > 0)
+                            {
+                                <p class="muted hint">@stockFiles[0].Name</p>
+                            }
+                            <p class="muted hint">Шаблон: product,unit,quantity,unit_cost_byn,characteristics</p>
+                        </div>
+
+                        <div class="demo-grid">
+                            <div>
+                                <label for="demo-budget">Бюджет заказчика, BYN</label>
+                                <input id="demo-budget" type="number" min="0" step="0.01" @bind="budget" />
+                            </div>
+                            <div>
+                                <label for="demo-margin">Целевая маржа, %</label>
+                                <input id="demo-margin" type="number" min="0" max="99" step="0.01" @bind="targetMargin" />
+                            </div>
+                        </div>
+
                         @if (manualSample)
                         {
                             @LotDetails
@@ -134,6 +169,86 @@
             @if (active.Error is not null)
             {
                 <p class="error" role="alert">@active.Error</p>
+            }
+
+            @if (active.Report is { } report)
+            {
+                <section class="card dashboard-panel" aria-labelledby="report-heading">
+                    <h2 id="report-heading">Рекомендация</h2>
+                    <p><strong>@RecommendationLabel(report.Verdict)</strong>
+                        @if (report.Preliminary)
+                        {
+                            <span class="badge warn">Предварительно: есть открытые вопросы</span>
+                        }
+                    </p>
+                    @if (report.PriceOptions.Count > 0)
+                    {
+                        <ul class="reason-list">
+                            @foreach (var option in report.PriceOptions)
+                            {
+                                <li>@(option.TryGetProperty("kind", out var kind) ? kind.GetString() : ""): @(option.TryGetProperty("price", out var price) ? price.GetString() : "")</li>
+                            }
+                        </ul>
+                    }
+                    @if (report.Reasons.Count > 0)
+                    {
+                        <ul class="reason-list">
+                            @foreach (var reason in report.Reasons)
+                            {
+                                <li>@reason</li>
+                            }
+                        </ul>
+                    }
+                </section>
+            }
+
+            @if (active.Questions is { Count: > 0 } questions)
+            {
+                <section class="card dashboard-panel" aria-labelledby="questions-heading">
+                    <h2 id="questions-heading">Вопросы специалисту и юристу</h2>
+                    @foreach (var question in questions)
+                    {
+                        <fieldset @key="question.QuestionId">
+                            <legend>@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту")</legend>
+                            <p>@question.Question</p>
+                            <p class="muted">@question.Reason</p>
+                            @if (question.Answered)
+                            {
+                                <p class="badge ok">Ответ принят</p>
+                            }
+                            else
+                            {
+                                <label for="@($"answer-{question.QuestionId}")">Ответ</label>
+                                <textarea id="@($"answer-{question.QuestionId}")" rows="2" maxlength="4000" @bind="questionAnswer"></textarea>
+                                <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@busy">Отправить ответ</button>
+                            }
+                        </fieldset>
+                    }
+                </section>
+            }
+
+            @if (active.Roles is { Count: > 0 } roles)
+            {
+                <section class="card dashboard-panel" aria-labelledby="roles-heading">
+                    <h2 id="roles-heading">Семь ролей</h2>
+                    <ul class="run-list">
+                        @foreach (var role in roles)
+                        {
+                            <li @key="role.Role">
+                                <strong>@AgentLabel(role.Role)</strong>
+                                <span class="@StatusClass(role.Status == "DONE" ? "DONE" : role.Status == "FAILED" ? "ERROR" : "WAITING_HUMAN")">@MessageLabel(role.Status)</span>
+                                @if (role.Model is not null)
+                                {
+                                    <span class="muted mono">@role.Model · @role.PromptVersion</span>
+                                }
+                                @if (role.Error is not null)
+                                {
+                                    <button class="secondary" type="button" @onclick="() => RetryRoleAsync(role.Role)" disabled="@busy">Повторить этап</button>
+                                }
+                            </li>
+                        }
+                    </ul>
+                </section>
             }
 
             <div class="dashboard-columns detail-columns">

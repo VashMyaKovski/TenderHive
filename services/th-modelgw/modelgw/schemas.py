@@ -4,7 +4,17 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-type Task = Literal["risk_assessment", "document_draft", "embeddings", "vision"]
+type Task = Literal[
+    "risk_assessment",
+    "document_draft",
+    "embeddings",
+    "vision",
+    "requirement_extraction",
+    "legal_review",
+    "supply_matching",
+    "risk_review",
+    "report_narrative",
+]
 type Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$")
 ]
@@ -37,6 +47,13 @@ class SensitiveText(Contract):
     text: Text
 
 
+class EvidenceText(Contract):
+    """Structured evidence where quantities, prices and dates must survive masking."""
+
+    type: Literal["evidence_text"]
+    text: Text
+
+
 class PublicImage(Contract):
     type: Literal["public_image"]
     data: Annotated[str, Field(min_length=1, max_length=2_800_000)]
@@ -54,7 +71,13 @@ class Knowledge(Contract):
 
 
 type ContextItem = Annotated[
-    PublicText | SyntheticText | SensitiveText | PublicImage | Penalty | Knowledge,
+    PublicText
+    | SyntheticText
+    | SensitiveText
+    | EvidenceText
+    | PublicImage
+    | Penalty
+    | Knowledge,
     Field(discriminator="type"),
 ]
 
@@ -120,9 +143,62 @@ class EmbeddingAnswer(ModelEmbeddings):
     source_ids: list[int]
 
 
+class StructuredItem(Contract):
+    """One extracted requirement, legal finding, supply match or risk finding."""
+
+    source_id: Annotated[int, Field(ge=1, strict=True)]
+    confidence: Confidence
+    text: Annotated[str, StringConstraints(max_length=12000)] = ""
+    kind: Annotated[str, StringConstraints(max_length=40)] | None = None
+    value: Annotated[str, StringConstraints(max_length=200)] | None = None
+    unit: Annotated[str, StringConstraints(max_length=50)] | None = None
+    mandatory: bool = False
+    assessment: Annotated[str, StringConstraints(max_length=4000)] = ""
+    rule_ref: Annotated[str, StringConstraints(max_length=200)] | None = None
+    severity: Literal["mandatory_breach", "recommendation", "unclear"] | None = None
+    position_id: Annotated[str, StringConstraints(max_length=100)] | None = None
+    matches: bool | None = None
+    reason: Annotated[str, StringConstraints(max_length=2000)] = ""
+    level: Annotated[str, StringConstraints(max_length=40)] | None = None
+    category: Annotated[str, StringConstraints(max_length=100)] | None = None
+    mitigation: Annotated[str, StringConstraints(max_length=2000)] | None = None
+
+
+class QuestionAnswer(Contract):
+    audience: Literal["SPECIALIST", "LAWYER"]
+    question: Text
+    reason: Text
+    source_ids: list[Annotated[int, Field(ge=1, strict=True)]] = Field(default_factory=list)
+
+
+class StructuredAnswer(Contract):
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
+
+    kind: Literal[
+        "requirement_extraction",
+        "legal_review",
+        "supply_matching",
+        "risk_review",
+        "report_narrative",
+    ]
+    confidence: Confidence
+    items: Annotated[list[StructuredItem], Field(max_length=300)] = Field(default_factory=list)
+    questions: Annotated[list[QuestionAnswer], Field(max_length=50)] = Field(default_factory=list)
+    summary: Annotated[str, StringConstraints(max_length=12000)] = ""
+    verdict: (
+        Literal["PARTICIPATE", "PARTICIPATE_WITH_CONDITIONS", "NOT_PARTICIPATE"] | None
+    ) = None
+    conditions: list[Annotated[str, StringConstraints(max_length=200)]] = Field(
+        default_factory=list
+    )
+    narrative: Annotated[str, StringConstraints(max_length=12000)] | None = None
+
+
 class InferenceResponse(Contract):
     job_id: UUID
-    answer: Annotated[RiskAnswer | TextAnswer | EmbeddingAnswer, Field(discriminator="kind")]
+    answer: Annotated[
+        RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer, Field(discriminator="kind")
+    ]
     confidence: Confidence
     model_version: Identifier
     prompt_version: Identifier

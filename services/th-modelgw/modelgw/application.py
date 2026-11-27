@@ -25,6 +25,7 @@ from modelgw.schemas import (
     ModelRisk,
     ModelText,
     RiskAnswer,
+    StructuredAnswer,
     Task,
     TextAnswer,
 )
@@ -43,7 +44,7 @@ class ModelCall:
 
 class ModelReply(Contract):
     model_version: Identifier
-    output: ModelRisk | ModelText | ModelEmbeddings
+    output: ModelRisk | ModelText | ModelEmbeddings | StructuredAnswer
 
 
 class ModelProvider(Protocol):
@@ -220,6 +221,8 @@ class Gateway:
                     output = ModelRisk.model_validate(raw)
                 case "embeddings":
                     output = ModelEmbeddings.model_validate(raw)
+                case "requirement_extraction" | "legal_review" | "supply_matching" | "risk_review" | "report_narrative":
+                    output = StructuredAnswer.model_validate(raw)
                 case _:
                     output = ModelText.model_validate(raw)
             self._validate_output(call, output)
@@ -230,9 +233,33 @@ class Gateway:
         return reply, False
 
     @staticmethod
-    def _validate_output(call: ModelCall, output: ModelRisk | ModelText | ModelEmbeddings) -> None:
+    def _validate_output(
+        call: ModelCall, output: ModelRisk | ModelText | ModelEmbeddings | StructuredAnswer
+    ) -> None:
         try:
             match call.task, output:
+                case (
+                    (
+                        "requirement_extraction"
+                        | "legal_review"
+                        | "supply_matching"
+                        | "risk_review"
+                        | "report_narrative"
+                    ),
+                    StructuredAnswer() as structured,
+                ):
+                    if (
+                        structured.kind != call.task
+                        or any(
+                            item.source_id > len(call.texts) for item in structured.items
+                        )
+                        or any(
+                            any(source > len(call.texts) for source in question.source_ids)
+                            for question in structured.questions
+                        )
+                    ):
+                        raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE)
+                    return
                 case "embeddings", ModelEmbeddings() as embeddings:
                     if (
                         len(embeddings.vectors) == len(call.texts)
@@ -252,7 +279,7 @@ class Gateway:
 
     def _answer(
         self, call: ModelCall, context: PreparedContext, reply: ModelReply
-    ) -> tuple[RiskAnswer | TextAnswer | EmbeddingAnswer, float]:
+    ) -> tuple[RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer, float]:
         match call.task, reply.output:
             case "risk_assessment", ModelRisk() as output if context.knowledge and context.penalty:
                 return assess_risk(
@@ -269,4 +296,9 @@ class Gateway:
                 return TextAnswer(
                     kind=kind, text=output.text, human_reason=human_reason
                 ), output.confidence
+            case (
+                ("requirement_extraction" | "legal_review" | "supply_matching" | "risk_review" | "report_narrative"),
+                StructuredAnswer() as output,
+            ):
+                return output, output.confidence
         raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE)

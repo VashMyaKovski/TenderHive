@@ -123,7 +123,7 @@ class OpenAICompatibleProvider:
             result = _Completion.model_validate_json(response)
             if len(result.choices) != 1 or result.choices[0].finish_reason != "stop":
                 raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE)
-            return result.model, _JSON.validate_json(result.choices[0].message.content)
+            return result.model, _json_object(result.choices[0].message.content)
         except ValidationError:
             raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE) from None
 
@@ -138,6 +138,23 @@ class OpenAICompatibleProvider:
             raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE)
         vectors: list[JsonValue] = [list(chunk.embedding) for chunk in chunks]
         return result.model, {"vectors": vectors}
+
+
+def _json_object(content: str) -> JsonValue:
+    """Accept a JSON object even when a chat model wraps it in prose or fences."""
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    try:
+        return _JSON.validate_json(text)
+    except ValidationError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE) from None
+        try:
+            return _JSON.validate_json(text[start : end + 1])
+        except ValidationError:
+            raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE) from None
 
 
 _RETRYABLE_STATUS = {

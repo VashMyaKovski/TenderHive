@@ -50,6 +50,18 @@ public sealed class DemoWorkbenchClient(HttpClient http)
         return await ReadRunAsync(response, ct, id);
     }
 
+    public async Task<DemoRunDto> AnswerQuestionAsync(Guid id, DemoAnswerInput input, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Post, $"api/workbench/runs/{id:D}/questions/answer", input, ct);
+        return await ReadRunAsync(response, ct, id);
+    }
+
+    public async Task<DemoRunDto> RetryRoleAsync(Guid id, DemoRetryInput input, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Post, $"api/workbench/runs/{id:D}/retry", input, ct);
+        return await ReadRunAsync(response, ct, id);
+    }
+
     public async Task<DemoDownload> DownloadAsync(Guid id, string name, CancellationToken ct)
     {
         var contentType = ArtifactContentType(name) ?? throw new ApiException(404, "Файл комплекта не найден.");

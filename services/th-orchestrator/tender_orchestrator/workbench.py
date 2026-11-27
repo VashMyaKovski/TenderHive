@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
@@ -9,17 +10,19 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
+import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from psycopg import Error as PostgresError
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, StringConstraints, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
 from contracts.models import Contract
 from tender_orchestrator.db import Database
 from tender_orchestrator.models import ReviewCard
+from tender_orchestrator.mvp_flow import run_mvp
 from tender_orchestrator.workbench_extraction import confirm
 from tender_orchestrator.workbench_flow import Run, WorkbenchSettings, new_run, work_run
 from tender_orchestrator.workbench_inputs import (
@@ -28,6 +31,7 @@ from tender_orchestrator.workbench_inputs import (
     ExtractionConfirmation,
     RunInput,
     confirmed_normalization_record,
+    load_csv_uploads,
     load_uploads,
     normalization_record,
 )
@@ -84,6 +88,20 @@ class RetryExtraction(Contract):
     pass
 
 
+class AnswerQuestionInput(Contract):
+    question_id: UUID
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+class RetryRoleInput(Contract):
+    role: Annotated[
+        str,
+        StringConstraints(
+            pattern=r"^(extraction|legal|resource|estimate|supply|risk|document)$"
+        ),
+    ]
+
+
 def create_app(settings: WorkbenchSettings) -> FastAPI:
     runs: dict[UUID, Run] = {}
     load_lock = asyncio.Lock()
@@ -96,8 +114,22 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         else None
     )
 
-    async def perform(run: Run, decision: tuple[ReviewCard, DecisionInput] | None) -> None:
-        await work_run(settings, run, decision)
+    async def perform(
+        run: Run,
+        decision: tuple[ReviewCard, DecisionInput] | None,
+        mvp: bool = False,
+    ) -> None:
+        if mvp:
+            async with httpx.AsyncClient(
+                timeout=settings.timeout_seconds, trust_env=False, follow_redirects=False
+            ) as http:
+                try:
+                    await run_mvp(http, settings, run)
+                except Exception as error:
+                    _LOG.exception("mvp run_id=%s failure", run.id)
+                    run.error = "Не удалось завершить анализ. Проверьте готовность сервисов и повторите этап."
+        else:
+            await work_run(settings, run, decision)
         run.pending = False
         run.pending_decision = None
         try:
@@ -114,6 +146,16 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
                 return card, body
         return None
 
+    def is_mvp(run: Run) -> bool:
+        return (
+            run.offers_upload is not None
+            or run.stock_upload is not None
+            or run.no_own_stock
+            or run.budget is not None
+            or run.target_margin is not None
+            or run.lot_id != "uploaded-lot"
+        )
+
     async def launch(run: Run, decision: tuple[ReviewCard, DecisionInput] | None = None) -> None:
         run.pending = True
         run.pending_decision = (
@@ -127,7 +169,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
             run.pending = False
             run.pending_decision = None
             raise HTTPException(503, detail="Не удалось сохранить изменения прогона.") from error
-        run.task = asyncio.create_task(perform(run, decision))
+        run.task = asyncio.create_task(perform(run, decision, is_mvp(run)))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -137,7 +179,9 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
                 run = await store.get(run_id)
                 if run is not None:
                     runs[run_id] = run
-                    run.task = asyncio.create_task(perform(run, restore_decision(run)))
+                    run.task = asyncio.create_task(
+                        perform(run, restore_decision(run), is_mvp(run))
+                    )
         try:
             yield
         finally:
@@ -194,7 +238,13 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
     @app.post("/api/workbench/runs", dependencies=[Depends(_local_write)], status_code=202)
     async def start(request: Request) -> dict[str, object]:
         incoming = await _body(request, RunInput, MAX_BODY_BYTES)
-        if settings.web_docintel_url is None and incoming.facts is None:
+        if (
+            settings.web_docintel_url is None
+            and incoming.facts is None
+            and incoming.supplier_offers_csv is None
+            and incoming.own_stock_csv is None
+            and not incoming.no_own_stock
+        ):
             raise HTTPException(422, detail="Заполните сведения для ручного прогона.")
         run_id = uuid4()
         try:
@@ -213,8 +263,17 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
             if finished is None:
                 raise HTTPException(status_code=429, detail="Дождитесь завершения другого прогона.")
             del runs[finished]
+        try:
+            offers, stock = load_csv_uploads(run_id, incoming, str(settings.web_url))
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
         run = new_run(
-            run_id, incoming, uploads, normalization_record(run_id, incoming, str(settings.web_url))
+            run_id,
+            incoming,
+            uploads,
+            normalization_record(run_id, incoming, str(settings.web_url)),
+            offers,
+            stock,
         )
         if store is not None:
             run.save = store.save
@@ -318,6 +377,50 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         await launch(run, (card, body))
         return run.snapshot()
 
+    @app.post(
+        "/api/workbench/runs/{run_id}/questions/answer",
+        dependencies=[Depends(_local_write)],
+        status_code=202,
+    )
+    async def answer_question(
+        request: Request, run: Annotated[Run, Depends(get_run)]
+    ) -> dict[str, object]:
+        body = await _body(request, AnswerQuestionInput, 8192)
+        if run.is_running or not is_mvp(run):
+            raise HTTPException(status_code=409, detail="Ответ сейчас недоступен.")
+        question = next(
+            (item for item in run.questions if item.get("question_id") == str(body.question_id)),
+            None,
+        )
+        if question is None or question.get("status") != "OPEN":
+            raise HTTPException(status_code=409, detail="Вопрос уже закрыт или не найден.")
+        question["status"] = "ANSWERED"
+        question["answer"] = body.answer
+        question["answered_at"] = datetime.now(UTC).isoformat()
+        run.report = None
+        await launch(run)
+        return run.snapshot()
+
+    @app.post(
+        "/api/workbench/runs/{run_id}/retry",
+        dependencies=[Depends(_local_write)],
+        status_code=202,
+    )
+    async def retry_role(
+        request: Request, run: Annotated[Run, Depends(get_run)]
+    ) -> dict[str, object]:
+        body = await _body(request, RetryRoleInput, 512)
+        if run.is_running or not is_mvp(run):
+            raise HTTPException(status_code=409, detail="Повтор сейчас недоступен.")
+        if body.role not in run.stage_errors and body.role not in run.role_results:
+            raise HTTPException(404, detail="Этап не найден.")
+        run.stage_errors.pop(body.role, None)
+        run.role_results.pop(body.role, None)
+        run.report = None
+        run.attempt += 1
+        await launch(run)
+        return run.snapshot()
+
     @app.get("/api/workbench/runs/{run_id}/documents/{file_id}")
     async def document(file_id: UUID, run: Annotated[Run, Depends(get_run)]) -> Response:
         upload = next(
@@ -334,7 +437,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
 
     @app.get("/api/workbench/runs/{run_id}/artifacts/{name}")
     async def artifact(name: str, run: Annotated[Run, Depends(get_run)]) -> Response:
-        if run.phase != "done" or name not in run.artifacts:
+        if run.phase not in {"done", "awaiting_answers"} or name not in run.artifacts:
             raise HTTPException(status_code=404, detail="Файл комплекта пока недоступен.")
         body = run.artifacts[name]
         response = _file(body, name, _ARTIFACT_MIMES[name])

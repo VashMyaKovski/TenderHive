@@ -105,7 +105,8 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
             throw new ApiException(404, "Файл комплекта не найден.");
         }
         var run = await GetVisibleAsync(id, access, actor, ct);
-        if (run.Status != "DONE" || run.Phase != "done" || DemoWorkbenchClient.ArtifactContentType(name) is null ||
+        if (run.Status != "DONE" || run.Phase is not ("done" or "awaiting_answers") ||
+            DemoWorkbenchClient.ArtifactContentType(name) is null ||
             !run.Artifacts.Any(artifact => artifact.Name == name))
         {
             throw new ApiException(404, "Файл комплекта пока недоступен.");
@@ -118,6 +119,38 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
     {
         RequireExtractionOwner(id, actor);
         return Present(await workbench.ConfirmExtractionAsync(id, input, ct), actor, owner: true);
+    }
+
+    public async Task<DemoRunDto> AnswerQuestionAsync(Guid id, DemoAnswerInput input, UserContext actor, CancellationToken ct)
+    {
+        var access = Find(id);
+        var run = await GetVisibleAsync(id, access, actor, ct);
+        var question = run.Questions?.FirstOrDefault(item => item.QuestionId == input.QuestionId)
+            ?? throw new ApiException(404, "Вопрос не найден.");
+        var allowed = question.Audience switch
+        {
+            "LAWYER" => actor.Role == AppRole.Lawyer,
+            _ => actor.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead
+        };
+        if (!allowed)
+        {
+            throw new ApiException(403, "Ответ на этот вопрос назначен другой роли.");
+        }
+        if (string.IsNullOrWhiteSpace(input.Answer))
+        {
+            throw new ApiException(422, "Укажите ответ на вопрос.");
+        }
+        return Present(await workbench.AnswerQuestionAsync(id, input, ct), actor, access.IsOwner(actor));
+    }
+
+    public async Task<DemoRunDto> RetryRoleAsync(Guid id, DemoRetryInput input, UserContext actor, CancellationToken ct)
+    {
+        var access = Find(id);
+        if (!access.IsOwner(actor))
+        {
+            throw new ApiException(404, "Прогон не найден.");
+        }
+        return Present(await workbench.RetryRoleAsync(id, input, ct), actor, owner: true);
     }
 
     public async Task<DemoRunDto> RetryExtractionAsync(Guid id, UserContext actor, CancellationToken ct)
@@ -168,7 +201,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
     {
         Card = run.Card is null ? null : run.Card with { CanDecide = CanDecide(run.Card, actor) },
         CanReviewExtraction = owner,
-        Artifacts = owner && run is { Status: "DONE", Phase: "done" }
+        Artifacts = owner && run.Status == "DONE" && run.Phase is "done" or "awaiting_answers"
             ? run.Artifacts.Where(file => DemoWorkbenchClient.ArtifactContentType(file.Name) is not null)
                 .Select(file => file with { Url = $"/api/demo/runs/{run.Id:D}/artifacts/{file.Name}" }).ToArray()
             : []

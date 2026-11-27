@@ -184,18 +184,27 @@ class Settings(BaseSettings):
         return version
 
     def models(self) -> dict[Task, str | None]:
+        structured: tuple[Task, ...] = (
+            "requirement_extraction",
+            "legal_review",
+            "supply_matching",
+            "risk_review",
+            "report_narrative",
+        )
         if self.provider == "openrouter":
             return {
                 "risk_assessment": self.openrouter_chat_model,
                 "document_draft": self.openrouter_chat_model,
                 "embeddings": self.openrouter_embeddings_model,
                 "vision": self.openrouter_vision_model,
+                **{task: self.openrouter_chat_model for task in structured},
             }
         return {
             "risk_assessment": self.chat_model,
             "document_draft": self.chat_model,
             "embeddings": self.embeddings_model,
             "vision": self.vision_model,
+            **{task: self.chat_model for task in structured},
         }
 
     def provider_connection(self) -> tuple[HttpUrl | None, SecretStr | None]:

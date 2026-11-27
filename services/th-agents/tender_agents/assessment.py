@@ -4,7 +4,7 @@ from hashlib import sha256
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 from redis.exceptions import RedisError
 from reportlab.platypus.doctemplate import LayoutError
 from xlsxwriter.exceptions import XlsxWriterException
@@ -12,6 +12,8 @@ from xlsxwriter.exceptions import XlsxWriterException
 from contracts.agent_task import (
     AgentResult,
     DocumentAgentTask,
+    EvidenceDocumentInput,
+    EvidenceRiskInput,
     ModelCall,
     RiskAgentTask,
     TypedAgentTask,
@@ -103,7 +105,11 @@ class Assessment:
                 await asyncio.sleep(self._poll)
 
     async def assess(self, request: Request, a2a_task_id: str) -> RiskResultV1 | AgentResult:
-        task = _risk_task(request) if isinstance(request, RiskAgentTask) else request
+        task = (
+            request
+            if isinstance(request, RiskAgentTask) and isinstance(request.input, EvidenceRiskInput)
+            else (_risk_task(request) if isinstance(request, RiskAgentTask) else request)
+        )
         if isinstance(task, RiskTaskV1):
             canonical = task.model_dump_json(exclude={"trace_id"})
         else:
@@ -180,29 +186,43 @@ class Assessment:
         if isinstance(task, RiskTaskV1):
             return await self._gateway.assess(task, a2a_task_id)
         if not isinstance(task, DocumentAgentTask):
-            return analyze(task)
+            return await analyze(task, self._gateway)
         if not approved_handoff(task):
             raise GatewayFailure("approval_required", task.trace_id)
+        analysis = await analyze(task, self._gateway) if isinstance(task.input, EvidenceDocumentInput) else None
+        narrative = analysis.result.get("narrative") if analysis is not None else None
+        if not isinstance(narrative, str):
+            narrative = None
         try:
-            artifacts = await asyncio.to_thread(self._artifacts.render, task, fingerprint)
+            artifacts = await asyncio.to_thread(
+                self._artifacts.render,
+                task,
+                fingerprint,
+                narrative,
+            )
         except ArtifactConflict:
             raise GatewayFailure("task_id_conflict", task.trace_id) from None
         except OSError:
             raise GatewayFailure("artifact_storage_unavailable", task.trace_id) from None
         except LayoutError, XlsxWriterException:
             raise GatewayFailure("artifact_generation_failed", task.trace_id) from None
-        evidence: Evidence = [
-            {
-                "decision_id": str(task.input.approval.decision_id),
-                "job_id": str(task.job_id),
-                "reason_code": task.input.approval.reason_code,
-            }
-        ]
+        evidence: Evidence = list(analysis.evidence) if analysis is not None else []
+        approval = getattr(task.input, "approval", None)
+        if approval is not None:
+            evidence.append(
+                {
+                    "decision_id": str(approval.decision_id),
+                    "job_id": str(task.job_id),
+                    "reason_code": approval.reason_code,
+                }
+            )
+        result: dict[str, JsonValue] = {
+            "artifacts": [artifact.model_dump(mode="json") for artifact in artifacts]
+        }
+        if narrative is not None:
+            result["narrative"] = narrative
         return finding_result(
-            task,
-            {"artifacts": [artifact.model_dump(mode="json") for artifact in artifacts]},
-            evidence,
-            "DONE",
+            task, result, evidence, "DONE", analysis.model_calls if analysis else []
         )
 
     async def _save(self, task: Execution, owner: UUID, outcome: Outcome | None) -> None:

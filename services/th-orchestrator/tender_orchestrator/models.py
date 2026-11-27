@@ -235,12 +235,26 @@ class SolverHandoff(Contract):
 
 class ArtifactReceipt(Contract):
     execution_id: UUID
-    artifacts: Annotated[list[Artifact], Field(min_length=3)]
+    artifacts: Annotated[list[Artifact], Field(min_length=2)]
+    contract_version: Literal[1, 2] = 2
+
+    @model_validator(mode="before")
+    @classmethod
+    def infer_contract_version(cls, value: object) -> object:
+        if isinstance(value, dict) and "contract_version" not in value:
+            artifacts = value.get("artifacts")
+            if isinstance(artifacts, list) and len(artifacts) == 3:
+                return {**value, "contract_version": 1}
+        return value
 
     @model_validator(mode="after")
     def validate_package(self) -> ArtifactReceipt:
-        if {item.kind for item in self.artifacts} != {"DOCX", "PDF", "XLSX"}:
-            raise ValueError("the package requires DOCX, PDF and XLSX artifacts")
+        kinds = {item.kind for item in self.artifacts}
+        if self.contract_version == 1:
+            if kinds != {"DOCX", "PDF", "XLSX"}:
+                raise ValueError("legacy package requires DOCX, PDF and XLSX artifacts")
+        elif kinds != {"PDF", "XLSX"}:
+            raise ValueError("the package requires PDF and XLSX artifacts")
         if len({item.artifact_id for item in self.artifacts}) != len(self.artifacts):
             raise ValueError("artifact IDs must be distinct")
         if len({item.file_path for item in self.artifacts}) != len(self.artifacts):

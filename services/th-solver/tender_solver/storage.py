@@ -5,8 +5,9 @@ from typing import LiteralString, cast
 from uuid import UUID
 
 import psycopg
-from contracts.models import SolverResult
 from psycopg.sql import SQL
+
+from contracts.models import SolverResult
 
 
 class TraceStore:

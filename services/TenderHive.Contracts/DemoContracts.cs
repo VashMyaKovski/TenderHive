@@ -14,7 +14,9 @@ public sealed record DemoFacts(
     DateOnly? DeliveryDeadline = null);
 
 public sealed record DemoRunInput(
-    string Title, IReadOnlyList<DemoAttachment> Documents, DemoFacts? Facts = null, string? Context = null);
+    string Title, IReadOnlyList<DemoAttachment> Documents, DemoFacts? Facts = null, string? Context = null,
+    string? LotId = null, DemoAttachment? SupplierOffersCsv = null, DemoAttachment? OwnStockCsv = null,
+    bool NoOwnStock = false, decimal? BudgetByn = null, decimal? TargetMarginPercent = null);
 
 public sealed record DemoRequirementSourceDto(Guid FileId, int Page, Guid BlockId, IReadOnlyList<double> Bbox);
 
@@ -54,6 +56,22 @@ public sealed record DemoRiskDecisionDto(string Reason, string Role, string Deci
 
 public sealed record DemoArtifactDto(string Name, string Url);
 
+public sealed record DemoRoleDto(
+    string Role, string Status, JsonElement Result, IReadOnlyList<JsonElement> Evidence,
+    string? Model, string? PromptVersion, string? Error);
+
+public sealed record DemoQuestionDto(
+    string QuestionId, string Audience, string? Role, string Question, string Reason, bool Answered);
+
+public sealed record DemoReportDto(
+    string Verdict, string Status, bool Preliminary, IReadOnlyList<JsonElement> PriceOptions,
+    JsonElement? Estimate, IReadOnlyList<string> Reasons, IReadOnlyList<JsonElement> Risks,
+    JsonElement? Position, IReadOnlyList<JsonElement> Sources);
+
+public sealed record DemoAnswerInput(string QuestionId, string Answer);
+
+public sealed record DemoRetryInput(string Role);
+
 public sealed record DemoRunDto(
     Guid Id,
     string Title,
@@ -71,4 +89,8 @@ public sealed record DemoRunDto(
     DemoFacts? Facts = null,
     string? Context = null,
     bool CanReviewExtraction = false,
-    bool IsRunning = false);
+    bool IsRunning = false,
+    string? LotId = null,
+    IReadOnlyList<DemoRoleDto>? Roles = null,
+    IReadOnlyList<DemoQuestionDto>? Questions = null,
+    DemoReportDto? Report = null);

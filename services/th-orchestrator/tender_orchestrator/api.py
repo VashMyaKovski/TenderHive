@@ -185,6 +185,7 @@ def create_app(settings: Settings, clock: Clock, agent: RiskAgent | None) -> Fas
 
     @app.exception_handler(WorkflowError)
     async def workflow_error(request: Request, error: WorkflowError) -> JSONResponse:
+        _LOG.warning("workflow_error path=%s code=%s", request.url.path, error.code)
         return _error_response(request, _ERROR_STATUS[error.code], error.code)
 
     @app.exception_handler(RequestValidationError)

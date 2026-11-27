@@ -3,12 +3,12 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from pydantic import JsonValue
+
 from contracts.agent_task import AgentResult
 from contracts.docintel_v1 import ExtractedRequirement
 from contracts.models import Estimate, Recommendation
-from pydantic import JsonValue
-
-from tender_solver.models import SolveRequest, SupplyConfirmation
+from tender_solver.models import Purchase, SolveRequest, SupplyConfirmation
 from tender_solver.rules import solve
 
 
@@ -291,6 +291,57 @@ def test_no_positions_has_no_solution(request_data: SolveRequest) -> None:
     result = solve(request_data, {"rules": [RULE]}, Decimal(10))
     assert result.status == "NO_SOLUTION"
     assert "NO_SOLUTION" in result.stop_reasons
+
+
+@pytest.mark.parametrize(
+    ("budget", "reason"),
+    [(Decimal("899"), "NO_SOLUTION"), (Decimal("1000"), "LOW_MARGIN"),
+     (Decimal("1125"), None)],
+)
+def test_target_margin_and_budget(
+    request_data: SolveRequest, budget: Decimal, reason: str | None
+) -> None:
+    request_data.profile.target_margin_percent = Decimal("20")
+    request_data.profile.budget_byn = budget
+    result = solve(request_data, {"rules": [RULE]}, Decimal("10"))
+    assert isinstance(result.estimate, Estimate)
+    assert result.estimate.offer_price == Decimal("1125.00")
+    assert (reason in result.stop_reasons) if reason else not result.stop_reasons
+
+
+def test_stock_first_and_multiple_supplier_lines(request_data: SolveRequest) -> None:
+    position = request_data.profile.positions[0]
+    position.available = Decimal("2")
+    position.purchases = [
+        Purchase.model_validate(
+            {
+                "supplier": "Supplier A",
+                "quantity": "5",
+                "unit_price": "100",
+                "delivery_cost": "10",
+                "additional_cost": "0",
+                "delivery_date": "2026-12-01",
+                "source": "offers.csv:2",
+            }
+        ),
+        Purchase.model_validate(
+            {
+                "supplier": "Supplier B",
+                "quantity": "3",
+                "unit_price": "100",
+                "delivery_cost": "4",
+                "additional_cost": "1",
+                "delivery_date": "2026-12-01",
+                "source": "offers.csv:3",
+            }
+        ),
+    ]
+    result = solve(request_data, {"rules": [RULE]}, Decimal("10"))
+    assert isinstance(result.estimate, Estimate)
+    assert result.resources[0].covered
+    # 2 * 90 own stock + 5 * 100 + 10 delivery + 3 * 100 + 4 + 1
+    assert result.estimate.total_cost == Decimal("995")
+    assert any(item.get("supplier") == "Supplier B" for item in result.resources[0].alternatives)
 
 
 def test_regime_scope_and_stable_knowledge_fact_reference(request_data: SolveRequest) -> None:

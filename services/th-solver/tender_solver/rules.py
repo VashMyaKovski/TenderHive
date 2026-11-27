@@ -1,9 +1,11 @@
 import re
 from collections import defaultdict
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from operator import ge, gt, le, lt
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
+
+from pydantic import JsonValue, ValidationError
 
 from contracts.models import (
     Compliance,
@@ -11,6 +13,7 @@ from contracts.models import (
     Estimate,
     Explanation,
     PreparationPlan,
+    PriceOption,
     Recommendation,
     Requirement,
     ResourceCheck,
@@ -18,8 +21,6 @@ from contracts.models import (
     SolverResult,
     StopReason,
 )
-from pydantic import JsonValue, ValidationError
-
 from tender_solver.models import (
     Condition,
     Consequence,
@@ -76,17 +77,38 @@ def _matches(actual: Scalar, condition: Condition) -> bool:
 def _check_resources(
     positions: list[Position],
 ) -> tuple[list[ResourceCheck], list[Decimal], bool]:
+    """Use own stock first; add eligible supplier lines with their full costs."""
     resources: list[ResourceCheck] = []
     costs: list[Decimal] = []
     confirmation_failed = False
     for position in positions:
-        available = position.available
-        cost = position.quantity * position.unit_cost
+        deadline = position.supply_deadline.date() if position.supply_deadline else None
+        stock_used = min(position.available, position.quantity)
+        available = stock_used
+        # Legacy requests have no purchase lines and value the whole requirement at cost.
+        cost = (
+            stock_used * position.unit_cost
+            if position.purchases
+            else position.quantity * position.unit_cost
+        )
+        for purchase in position.purchases:
+            if (
+                deadline is not None
+                and purchase.delivery_date is not None
+                and purchase.delivery_date > deadline
+            ):
+                continue
+            available += purchase.quantity
+            cost += (
+                purchase.quantity * purchase.unit_price
+                + purchase.delivery_cost
+                + purchase.additional_cost
+            )
         confirmation = position.supply_confirmation
         if (
             confirmation is not None
-            and position.supply_deadline is not None
-            and confirmation.delivery_date <= position.supply_deadline.date()
+            and deadline is not None
+            and confirmation.delivery_date <= deadline
         ):
             available += confirmation.quantity
             cost += confirmation.additional_cost
@@ -100,7 +122,23 @@ def _check_resources(
                 covered=shortage == 0,
                 shortage=str(shortage),
                 supply_deadline=position.supply_deadline,
-                alternatives=position.alternatives,
+                alternatives=[
+                    *position.alternatives,
+                    *[
+                        {
+                            "supplier": item.supplier,
+                            "quantity": str(item.quantity),
+                            "unit_price": str(item.unit_price),
+                            "delivery_cost": str(item.delivery_cost),
+                            "additional_cost": str(item.additional_cost),
+                            "delivery_date": item.delivery_date.isoformat()
+                            if item.delivery_date
+                            else None,
+                            "source": item.source,
+                        }
+                        for item in position.purchases
+                    ],
+                ],
             )
         )
     return resources, costs, confirmation_failed
@@ -258,7 +296,47 @@ def solve(
         Decimal(0),
     )
     cost = sum(costs, Decimal(0))
+    target = request.profile.target_margin_percent
+    budget = request.profile.budget_byn
+    price_options: list[JsonValue] = []
+    if target is not None:
+        recommended = (cost * 100 / (100 - target)).quantize(
+            Decimal("0.01"), rounding=ROUND_CEILING
+        )
+        offer = recommended
+        price_options.append(
+            {
+                "kind": "target_margin",
+                "price": str(recommended),
+                "margin_percent": str(target),
+            }
+        )
+        pricing: dict[str, JsonValue] = {
+            "kind": "recommended_pricing",
+            "total_cost": str(cost),
+            "target_margin_percent": str(target),
+            "recommended_price": str(recommended),
+            "budget_byn": str(budget) if budget is not None else None,
+            "budget_margin_percent": str((budget - cost) * 100 / budget)
+            if budget is not None
+            else None,
+        }
+        trace.append(pricing)
+        if budget is not None and budget < cost:
+            reasons.add("NO_SOLUTION")
+        elif budget is not None and budget < recommended:
+            price_options.append(
+                {
+                    "kind": "within_budget",
+                    "price": str(budget),
+                    "margin_percent": str((budget - cost) * 100 / budget),
+                }
+            )
+            reasons.add("LOW_MARGIN")
+    elif budget is not None:
+        offer = budget
     loss_making = cost > offer
+
     estimate: Estimate | EmptyResultPart = EmptyResultPart()
     if offer:
         margin_numerator = (offer - cost) * 100
@@ -366,4 +444,7 @@ def solve(
         ),
         artifacts=[],
         stop_reasons=sorted(reasons),
+        lot_id=request.lot_ids[0] if request.lot_ids else None,
+        preliminary=any(result.status == "NEEDS_REVIEW" for result in request.agent_results),
+        price_options=[PriceOption.model_validate(item) for item in price_options],
     )

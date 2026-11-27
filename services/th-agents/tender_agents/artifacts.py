@@ -20,7 +20,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from xlsxwriter import Workbook
 
-from contracts.agent_task import DocumentAgentTask
+from contracts.agent_task import DocumentAgentTask, EvidenceDocumentInput
 from contracts.models import Artifact, Estimate, PreparationPlan, Recommendation, SolverResult
 
 type DocumentKind = Literal["DOCX", "PDF", "XLSX"]
@@ -60,15 +60,17 @@ class ArtifactStore:
     def _directory(self, job_id: UUID, task_id: UUID) -> Path:
         return self._root / str(job_id) / str(task_id)
 
-    def render(self, task: DocumentAgentTask, fingerprint: str) -> list[Artifact]:
+    def render(
+        self, task: DocumentAgentTask, fingerprint: str, narrative: str | None = None
+    ) -> list[Artifact]:
         output = self._directory(task.job_id, task.task_id)
         output.parent.mkdir(parents=True, exist_ok=True)
         if not output.exists():
-            self._render_batch(output, task, fingerprint)
+            self._render_batch(output, task, fingerprint, narrative)
         if (output / ".fingerprint").read_text(encoding="utf-8") != fingerprint:
             raise ArtifactConflict
         artifacts = []
-        for kind, extension in _KINDS:
+        for kind, extension in self._kinds(task):
             with self.file_path(task.job_id, task.task_id, extension).open("rb") as content:
                 checksum = file_digest(content, "sha256").hexdigest()
             artifacts.append(
@@ -83,12 +85,24 @@ class ArtifactStore:
             )
         return artifacts
 
-    def _render_batch(self, output: Path, task: DocumentAgentTask, fingerprint: str) -> None:
-        result = task.input.solver_result
+    @staticmethod
+    def _kinds(task: DocumentAgentTask) -> tuple[tuple[DocumentKind, FileExtension], ...]:
+        # The MVP contract has no DOCX output; legacy approvals still receive it.
+        if isinstance(task.input, EvidenceDocumentInput):
+            return (("PDF", "pdf"), ("XLSX", "xlsx"))
+        return _KINDS
+
+    def _render_batch(
+        self, output: Path, task: DocumentAgentTask, fingerprint: str, narrative: str | None
+    ) -> None:
+        result = getattr(task.input, "solver_result", None)
         with TemporaryDirectory(dir=output.parent) as temporary:
             staged = Path(temporary)
-            _docx(staged / "proposal.docx", result)
-            _pdf(staged / "proposal.pdf", result, self._font_name)
+            if not isinstance(task.input, EvidenceDocumentInput):
+                assert result is not None
+                _docx(staged / "proposal.docx", result)
+            assert result is not None
+            _pdf(staged / "proposal.pdf", result, self._font_name, narrative)
             _xlsx(staged / "proposal.xlsx", result)
             (staged / ".fingerprint").write_text(fingerprint, encoding="utf-8")
             try:
@@ -146,7 +160,9 @@ def _docx(path: Path, result: SolverResult) -> None:
     document.save(str(path))
 
 
-def _pdf(path: Path, result: SolverResult, font_name: str) -> None:
+def _pdf(
+    path: Path, result: SolverResult, font_name: str, narrative: str | None = None
+) -> None:
     title = ParagraphStyle(
         "Title", fontName=font_name, fontSize=20, leading=26, textColor=colors.HexColor("#153149")
     )
@@ -158,6 +174,12 @@ def _pdf(path: Path, result: SolverResult, font_name: str) -> None:
         Paragraph(f"Job {result.job_id} · Knowledge base {escape(_text(result.kb_version))}", body),
         Spacer(1, 16),
     ]
+    if narrative:
+        content.append(Paragraph("Рекомендация", title))
+        for line in narrative.split("\n"):
+            if line.strip():
+                content.append(Paragraph(escape(_text(line.strip())), body))
+        content.append(Spacer(1, 12))
     if not result.risks:
         content.append(Paragraph("No risks recorded in the approved result.", body))
     for risk in result.risks:

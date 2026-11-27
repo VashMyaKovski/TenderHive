@@ -31,6 +31,8 @@ public partial class DemoRuns
     private int runRevision;
     private List<DemoRunDto> runs = [];
     private readonly List<DemoAttachment> files = [];
+    private readonly List<DemoAttachment> offerFiles = [];
+    private readonly List<DemoAttachment> stockFiles = [];
     private readonly List<RequirementDraft> requirementDrafts = [];
     private DemoRunDto? run;
     private bool readingFiles, refreshing, busy, gone, accessDenied, manualSample;
@@ -43,6 +45,10 @@ public partial class DemoRuns
     private string comment = string.Empty;
     private decimal? confirmedQuantity, additionalCost;
     private DateOnly? confirmedDeliveryDate;
+    private string lotId = "uploaded-lot";
+    private bool noOwnStock;
+    private decimal? budget, targetMargin;
+    private string questionAnswer = string.Empty;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -79,6 +85,12 @@ public partial class DemoRuns
         additionalCost = null;
         confirmedDeliveryDate = null;
         requirementDrafts.Clear();
+        offerFiles.Clear();
+        stockFiles.Clear();
+        lotId = "uploaded-lot";
+        noOwnStock = false;
+        budget = null;
+        targetMargin = null;
 
         await RefreshAsync(token);
         if (RunId is not null && !token.IsCancellationRequested)
@@ -261,6 +273,35 @@ public partial class DemoRuns
         }
     }
 
+    private async Task ReadCsvAsync(InputFileChangeEventArgs args, List<DemoAttachment> target)
+    {
+        var token = page?.Token ?? CancellationToken.None;
+        formError = null;
+        target.Clear();
+        try
+        {
+            var file = args.File;
+            if (file.Size is <= 0 or > MaxFileBytes || !file.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                formError = "Выберите непустой CSV-файл размером до 2 МБ.";
+                return;
+            }
+            await using var input = file.OpenReadStream(MaxFileBytes, token);
+            using var content = new MemoryStream();
+            await input.CopyToAsync(content, token);
+            target.Add(new DemoAttachment(file.Name, "text/csv", Convert.ToBase64String(content.ToArray())));
+        }
+        catch (Exception exception) when (exception is IOException or JSException)
+        {
+            target.Clear();
+            formError = "CSV не удалось прочитать. Выберите файл ещё раз.";
+        }
+        catch (OperationCanceledException)
+        {
+            target.Clear();
+        }
+    }
+
     private void FillSample()
     {
         title = "Хозяйственные товары · лот 3";
@@ -278,6 +319,17 @@ public partial class DemoRuns
         files.Clear();
         const string sample = "Tender 341041674, lot 3. Required quantity: 996 rolls. Offer validity at least 60 working days. The published draft includes a daily penalty for late delivery.";
         files.Add(new DemoAttachment("пример-лота-3.txt", "text/plain", Convert.ToBase64String(Encoding.UTF8.GetBytes(sample))));
+
+        var offers = "supplier,product,unit,quantity,unit_price_byn,delivery_cost_byn,additional_cost_byn,offer_date,valid_until,delivery_date,characteristics,currency\n" +
+            "Поставщик А,бумага А4,pack,996,4.20,50,10," + DateTime.UtcNow.Date.ToString("yyyy-MM-dd") + "," + DateTime.UtcNow.Date.AddDays(90).ToString("yyyy-MM-dd") + "," + DateTime.UtcNow.Date.AddDays(20).ToString("yyyy-MM-dd") + ",80 г/м2,BYN\n";
+        var stock = "product,unit,quantity,unit_cost_byn,characteristics\n" +
+            "бумага А4,pack,100,3.80,80 г/м2\n";
+        offerFiles.Add(new DemoAttachment("supplier-offers.csv", "text/csv", Convert.ToBase64String(Encoding.UTF8.GetBytes(offers))));
+        stockFiles.Add(new DemoAttachment("own-stock.csv", "text/csv", Convert.ToBase64String(Encoding.UTF8.GetBytes(stock))));
+        lotId = "lot-3";
+        budget = 5600;
+        targetMargin = 20;
+        noOwnStock = false;
     }
 
     private async Task StartAsync()
@@ -298,7 +350,14 @@ public partial class DemoRuns
         busy = true;
         try
         {
-            var input = new DemoRunInput(title.Trim(), [.. files]);
+            var input = new DemoRunInput(
+                title.Trim(), [.. files],
+                LotId: lotId.Trim(),
+                SupplierOffersCsv: offerFiles.Count > 0 ? offerFiles[0] : null,
+                OwnStockCsv: stockFiles.Count > 0 ? stockFiles[0] : null,
+                NoOwnStock: noOwnStock,
+                BudgetByn: budget,
+                TargetMarginPercent: targetMargin);
             if (manualSample)
             {
                 if (!TryReadFacts(out var facts, out formError))
@@ -450,6 +509,36 @@ public partial class DemoRuns
             }
         });
     }
+
+    private async Task AnswerAsync(DemoQuestionDto question) => await RunActionAsync(async token =>
+    {
+        if (string.IsNullOrWhiteSpace(questionAnswer))
+        {
+            actionError = "Укажите ответ на вопрос.";
+            return;
+        }
+        var updated = await Gateway.AnswerDemoQuestionAsync(
+            Guid.Parse(question.QuestionId),
+            new DemoAnswerInput(question.QuestionId, questionAnswer.Trim()), token);
+        questionAnswer = string.Empty;
+        if (!token.IsCancellationRequested)
+        {
+            runRevision++;
+            SetRun(updated);
+        }
+    });
+
+    private async Task RetryRoleAsync(string role) => await RunActionAsync(async token =>
+    {
+        var updated = await Gateway.RetryDemoRoleAsync(activeRunId(), new DemoRetryInput(role), token);
+        if (!token.IsCancellationRequested)
+        {
+            runRevision++;
+            SetRun(updated);
+        }
+    });
+
+    private Guid activeRunId() => run?.Id ?? Guid.Empty;
 
     private async Task DownloadAsync(Guid id, string name) => await RunActionAsync(async token =>
     {

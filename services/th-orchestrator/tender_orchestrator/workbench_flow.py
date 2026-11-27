@@ -90,6 +90,17 @@ class Run:
     pending: bool = False
     pending_decision: DecisionInput | None = None
     save: Callable[[Run], Awaitable[None]] | None = None
+    lot_id: str = "uploaded-lot"
+    offers_upload: Upload | None = None
+    stock_upload: Upload | None = None
+    no_own_stock: bool = False
+    budget: Decimal | None = None
+    target_margin: Decimal | None = None
+    role_results: dict[str, AgentResult] = field(default_factory=dict)
+    questions: list[dict[str, JsonValue]] = field(default_factory=list)
+    report: dict[str, JsonValue] | None = None
+    stage_errors: dict[str, str] = field(default_factory=dict)
+    attempt: int = 0
 
     async def checkpoint(self) -> None:
         if self.save is not None:
@@ -162,7 +173,12 @@ class Run:
             "id": str(self.id),
             "title": self.title,
             "status": "ERROR" if self.error else (view.job.status if view else "ACCEPTED"),
-            "phase": self.phase,
+            "phase": (
+                "awaiting_answers"
+                if self.report is not None
+                and any(item.get("status") == "OPEN" for item in self.questions)
+                else self.phase
+            ),
             "trace_id": str(view.job.trace_id)
             if view and view.job.trace_id
             else str(uuid5(self.id, "trace")),
@@ -212,8 +228,40 @@ class Run:
                 {"name": name, "url": f"/api/workbench/runs/{self.id}/artifacts/{name}"}
                 for name in self.artifacts
             ]
-            if self.phase == "done"
+            if self.phase in {"done", "awaiting_answers"}
             else [],
+            "lot_id": self.lot_id,
+            "document_categories": {
+                str(item.document.file_id): item.category
+                for item in [
+                    *self.uploads,
+                    self.normalization,
+                    *(x for x in (self.offers_upload, self.stock_upload) if x is not None),
+                ]
+            },
+            "roles": [
+                {
+                    "role": role,
+                    "status": result.status,
+                    "result": result.result,
+                    "evidence": result.evidence,
+                    "model": result.model_calls[0].model_version if result.model_calls else None,
+                    "prompt_version": result.model_calls[0].prompt_version
+                    if result.model_calls
+                    else None,
+                    "error": self.stage_errors.get(role),
+                }
+                for role, result in self.role_results.items()
+            ],
+            "questions": [
+                {
+                    **item,
+                    "id": item.get("question_id"),
+                    "answered": item.get("status") == "ANSWERED",
+                }
+                for item in self.questions
+            ],
+            "report": self.report,
             "error": self.error or (f"Ошибка этапа ({failure.code})." if failure else None),
         }
 
@@ -727,5 +775,25 @@ async def work_run(
         run.error = "Не удалось завершить этап. Проверьте документы и готовность сервисов."
 
 
-def new_run(run_id: UUID, incoming: RunInput, uploads: list[Upload], normalization: Upload) -> Run:
-    return Run(run_id, incoming.title, incoming.facts, incoming.context, uploads, normalization)
+def new_run(
+    run_id: UUID,
+    incoming: RunInput,
+    uploads: list[Upload],
+    normalization: Upload,
+    offers: Upload | None = None,
+    stock: Upload | None = None,
+) -> Run:
+    return Run(
+        run_id,
+        incoming.title,
+        incoming.facts,
+        incoming.context,
+        uploads,
+        normalization,
+        lot_id=incoming.lot_id,
+        offers_upload=offers,
+        stock_upload=stock,
+        no_own_stock=incoming.no_own_stock,
+        budget=incoming.budget_byn,
+        target_margin=incoming.target_margin_percent,
+    )

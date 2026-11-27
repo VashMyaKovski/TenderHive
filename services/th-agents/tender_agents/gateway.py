@@ -1,11 +1,12 @@
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
 from pydantic import Field, ValidationError
 
+from contracts.agent_task import EvidenceItem
 from contracts.risk_task_v1 import (
     Confidence,
     Contract,
@@ -116,6 +117,65 @@ class InferenceResponse(Contract):
     trace_id: UUID
 
 
+type StructuredTask = Literal[
+    "requirement_extraction",
+    "legal_review",
+    "supply_matching",
+    "risk_review",
+    "report_narrative",
+]
+
+
+class StructuredItem(Contract):
+    source_id: Annotated[int, Field(ge=1, strict=True)]
+    confidence: Confidence
+    text: str = ""
+    kind: str | None = None
+    value: str | None = None
+    unit: str | None = None
+    mandatory: bool = False
+    assessment: str = ""
+    rule_ref: str | None = None
+    severity: Literal["mandatory_breach", "recommendation", "unclear"] | None = None
+    position_id: str | None = None
+    matches: bool | None = None
+    reason: str = ""
+    level: str | None = None
+    category: str | None = None
+    mitigation: str | None = None
+
+
+class StructuredQuestion(Contract):
+    audience: Literal["SPECIALIST", "LAWYER"]
+    question: Text
+    reason: Text
+    source_ids: list[Annotated[int, Field(ge=1, strict=True)]] = Field(default_factory=list)
+
+
+class StructuredAnswer(Contract):
+    kind: StructuredTask
+    confidence: Confidence
+    items: Annotated[list[StructuredItem], Field(max_length=300)] = Field(default_factory=list)
+    questions: Annotated[list[StructuredQuestion], Field(max_length=50)] = Field(
+        default_factory=list
+    )
+    summary: str = ""
+    verdict: Literal["PARTICIPATE", "PARTICIPATE_WITH_CONDITIONS", "NOT_PARTICIPATE"] | None = None
+    conditions: list[str] = Field(default_factory=list)
+    narrative: str | None = None
+
+
+class StructuredResponse(Contract):
+    job_id: UUID
+    answer: StructuredAnswer
+    confidence: Confidence
+    model_version: Identifier
+    prompt_version: Identifier
+    masked: Literal[True]
+    cached: bool
+    trace_id: UUID
+
+
 class ModelGateway:
     def __init__(self, client: httpx.AsyncClient, timeout_seconds: float) -> None:
         self._client = client
@@ -169,6 +229,7 @@ class ModelGateway:
             raise GatewayFailure("invalid_gateway_response", trace_id)
         return RiskResultV1(
             kind="risk_result.v1",
+
             task_id=task.task_id,
             job_id=task.job_id,
             a2a_task_id=a2a_task_id,
@@ -182,6 +243,58 @@ class ModelGateway:
             human_reason=answer.human_reason,
             sources=[RiskSourceV1(fragment_id=task.fragment_id, source=task.source)],
         )
+
+    async def invoke_structured(
+        self,
+        task: StructuredTask,
+        job_id: UUID,
+        trace_id: UUID,
+        prompt_version: Identifier,
+        evidence: Sequence[EvidenceItem],
+    ) -> StructuredResponse:
+        """Call a typed analysis task and verify that every citation refers to real evidence."""
+        if not evidence or len({item.source_id for item in evidence}) != len(evidence):
+            raise GatewayFailure("invalid_context", trace_id)
+        payload = {
+            "job_id": str(job_id),
+            "task": task,
+            "context": [
+                {"type": "evidence_text", "text": item.text} for item in evidence
+            ],
+            "prompt_version": prompt_version,
+            "mask": True,
+            "trace_id": str(trace_id),
+        }
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                response = await self._client.post(
+                    "/api/v1/invoke", json=payload, headers={"X-Trace-Id": str(trace_id)}
+                )
+        except TimeoutError, httpx.TimeoutException:
+            raise GatewayFailure("gateway_timeout", trace_id) from None
+        except httpx.RequestError:
+            raise GatewayFailure("gateway_transport_error", trace_id) from None
+        try:
+            if response.status_code != 200:
+                raise self._failure(response, job_id, trace_id)
+            result = StructuredResponse.model_validate_json(response.content)
+        except ValidationError:
+            raise GatewayFailure("invalid_gateway_response", trace_id) from None
+        answer = result.answer
+        known = {item.source_id for item in evidence}
+        if (
+            result.job_id != job_id
+            or result.trace_id != trace_id
+            or result.prompt_version != prompt_version
+            or answer.kind != task
+            or answer.confidence != result.confidence
+            or any(item.source_id not in known for item in answer.items)
+            or any(
+                source not in known for question in answer.questions for source in question.source_ids
+            )
+        ):
+            raise GatewayFailure("invalid_gateway_response", trace_id)
+        return result
 
     @staticmethod
     def _failure(response: httpx.Response, job_id: UUID, trace_id: UUID) -> GatewayFailure:

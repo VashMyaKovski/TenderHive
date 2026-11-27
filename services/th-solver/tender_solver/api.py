@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -8,7 +9,6 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
-from contracts.models import SolverResult
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -16,10 +16,13 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from contracts.models import SolverResult
 from tender_solver.config import Settings
 from tender_solver.models import SolveRequest
 from tender_solver.rules import solve
 from tender_solver.storage import TraceStore
+
+_LOG = logging.getLogger("uvicorn.error.tender_solver")
 
 
 def _error(trace_id: UUID, status: int, code: str) -> JSONResponse:
@@ -53,7 +56,8 @@ def create_app(settings: Settings, transport: httpx.AsyncBaseTransport | None = 
     app = FastAPI(title="TenderHive solver", lifespan=lifespan)
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_input(request: Request, _: RequestValidationError) -> Response:
+    async def invalid_input(request: Request, error: RequestValidationError) -> Response:
+        _LOG.warning("solve_invalid errors=%s", error.errors())
         try:
             trace_id = UUID(request.headers.get("X-Trace-Id", ""))
         except ValueError:

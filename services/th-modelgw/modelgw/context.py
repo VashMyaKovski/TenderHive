@@ -6,8 +6,9 @@ from io import BytesIO
 from PIL import Image
 
 from modelgw.errors import Failure, GatewayError
-from modelgw.privacy import mask_public_text
+from modelgw.privacy import mask_evidence_text, mask_public_text
 from modelgw.schemas import (
+    EvidenceText,
     InferenceRequest,
     Knowledge,
     Penalty,
@@ -15,6 +16,17 @@ from modelgw.schemas import (
     PublicText,
     SensitiveText,
     SyntheticText,
+    Task,
+)
+
+_STRUCTURED_TASKS: frozenset[Task] = frozenset(
+    {
+        "requirement_extraction",
+        "legal_review",
+        "supply_matching",
+        "risk_review",
+        "report_narrative",
+    }
 )
 
 
@@ -46,6 +58,8 @@ def prepare_context(request: InferenceRequest) -> PreparedContext:
             replacements.append(
                 Replacement(index, f"[REDACTED_{item.category.upper()}]", item.text)
             )
+        if isinstance(item, EvidenceText):
+            public_texts.append(mask_evidence_text(item.text))
     images = [item for item in request.context if isinstance(item, PublicImage)]
     rules = [item for item in request.context if isinstance(item, Knowledge)]
     penalties = [item for item in request.context if isinstance(item, Penalty)]
@@ -56,7 +70,10 @@ def prepare_context(request: InferenceRequest) -> PreparedContext:
     elif rules or penalties:
         raise GatewayError(Failure.INVALID_CONTEXT)
 
-    if request.task == "vision":
+    if request.task in _STRUCTURED_TASKS:
+        if images or rules or penalties or not public_texts:
+            raise GatewayError(Failure.INVALID_CONTEXT)
+    elif request.task == "vision":
         if len(images) != 1:
             raise GatewayError(Failure.INVALID_CONTEXT)
     elif images or not public_texts:
