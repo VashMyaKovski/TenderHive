@@ -49,13 +49,36 @@ def _unique_evidence(items: Sequence[JsonValue]) -> list[JsonValue]:
 
 
 def _answered(run: Run, role: str, text: str) -> bool:
+    return _closed_question(run, role, text, ("ANSWERED",))
+
+
+def _closed_question(run: Run, role: str, text: str, statuses: Sequence[str]) -> bool:
     normalized = " ".join(text.casefold().split()).rstrip(" .?!")
     return any(
         item.get("role") == role
-        and item.get("status") == "ANSWERED"
+        and item.get("status") in statuses
         and " ".join(str(item.get("question", "")).casefold().split()).rstrip(" .?!") == normalized
         for item in run.questions
     )
+
+
+def _remember_question(run: Run, question: dict[str, JsonValue]) -> None:
+    if not any(item.get("question_id") == question.get("question_id") for item in run.questions):
+        run.questions.append(question)
+
+
+def _incomplete(run: Run, reason: str) -> None:
+    run.report = {
+        "verdict": "INCOMPLETE",
+        "status": "INCOMPLETE",
+        "preliminary": True,
+        "price_options": [],
+        "estimate": {},
+        "reasons": [reason],
+        "risks": [],
+        "sources": [],
+        "positions": {},
+    }
 
 
 def _evidence(
@@ -133,13 +156,16 @@ async def _call(
     if isinstance(evidence, list):
         evidence = list(evidence)
         for question in run.questions:
-            if question.get("status") == "ANSWERED" and question.get("role") == role:
+            if (
+                question.get("status") in {"ANSWERED", "SKIPPED", "DEFERRED"}
+                and question.get("role") == role
+            ):
                 evidence.append(
                     {
                         "source_id": max((int(item["source_id"]) for item in evidence), default=0)
                         + 1,
                         "text": f"Уточнение сотрудника. Вопрос: {question['question']}. "
-                        f"Ответ: {question.get('answer', '')}",
+                        f"Ответ: {question.get('answer') or 'Ответ отсутствует. Данные не подтверждены.'}",
                         "category": "normalization",
                     }
                 )
@@ -165,7 +191,7 @@ async def _call(
         run.stage_errors[role] = str(result.result.get("code", "agent_failed"))
     else:
         run.stage_errors.pop(role, None)
-    _questions(result, run, prefix=role)
+    _questions(result, run, prefix=role, round_limit=settings.web_max_question_rounds)
     drafts = _objects(result.result.get("questions"))
     if (
         result.status == "NEEDS_REVIEW"
@@ -178,14 +204,28 @@ async def _call(
     return result
 
 
-def _questions(result: AgentResult, run: Run, *, prefix: str) -> None:
+def _questions(result: AgentResult, run: Run, *, prefix: str, round_limit: int) -> None:
+    history = [item for item in run.questions if item.get("role") == result.agent_role]
+    previous_round = max(
+        (
+            int(question_round)
+            for item in history
+            if isinstance(question_round := item.get("round", 1), int | float)
+        ),
+        default=0,
+    )
+    question_round = (
+        previous_round
+        if any(item.get("status") == "OPEN" for item in history)
+        else previous_round + 1
+    )
     for raw in _objects(result.result.get("questions")):
         text = str(raw.get("question", "")).strip()
         if not text:
             continue
-        if _answered(run, result.agent_role, text):
+        if _closed_question(run, result.agent_role, text, ("ANSWERED", "SKIPPED", "DEFERRED")):
             continue
-        identifier = str(uuid5(run.id, f"question:{prefix}:{text}:{run.attempt}"))
+        identifier = str(uuid5(run.id, f"question:{prefix}:{text.casefold().strip()}"))
         raw_sources = raw.get("source_ids")
         source_ids = (
             [
@@ -209,7 +249,11 @@ def _questions(result: AgentResult, run: Run, *, prefix: str) -> None:
             "evidence": _unique_evidence(
                 [item for item in result.evidence if item.get("source_id") in source_ids]
             ),
-            "status": "OPEN",
+            "round": question_round,
+            "status": "OPEN" if question_round <= round_limit else "DEFERRED",
+            "closure_reason": None
+            if question_round <= round_limit
+            else "Лимит раундов уточнения исчерпан. Вопрос остался нерешённым.",
         }
         if not any(item.get("question_id") == identifier for item in run.questions):
             run.questions.append(question)
@@ -319,7 +363,8 @@ async def _legal_evidence(
             if isinstance(item, dict) and item.get("text")
         ][:8]
     except httpx.HTTPError, ValueError, RuntimeError:
-        run.questions.append(
+        _remember_question(
+            run,
             {
                 "question_id": str(uuid5(run.id, "question:kb")),
                 "audience": "LAWYER",
@@ -328,7 +373,7 @@ async def _legal_evidence(
                 "reason": "Не удалось получить утверждённую версию знаний.",
                 "sources": [],
                 "status": "OPEN",
-            }
+            },
         )
         texts = []
     return [
@@ -437,7 +482,8 @@ def _select_purchases(
         if row.offer_date > today or (row.valid_until is not None and row.valid_until < today):
             continue
         if row.valid_until is None:
-            run.questions.append(
+            _remember_question(
+                run,
                 {
                     "question_id": str(uuid5(run.id, f"question:validity:{row.source.row}")),
                     "audience": "SPECIALIST",
@@ -446,7 +492,7 @@ def _select_purchases(
                     "reason": "Срок действия не указан в CSV.",
                     "sources": [raw.get("source_id")],
                     "status": "OPEN",
-                }
+                },
             )
             continue
         candidates.append(
@@ -502,7 +548,8 @@ async def _solve(
             run, remaining, offers, _objects(supply.result.get("items")), offer_evidence
         )
     if remaining > 0:
-        run.questions.append(
+        _remember_question(
+            run,
             {
                 "question_id": str(uuid5(run.id, "question:shortage")),
                 "audience": "SPECIALIST",
@@ -511,8 +558,15 @@ async def _solve(
                 "reason": "Недостаточно подтверждённых остатков и предложений.",
                 "sources": [],
                 "status": "OPEN",
-            }
+            },
         )
+        if not _blocked(run, ("supply",)):
+            _incomplete(
+                run,
+                "Недостаточно подтверждённых предложений для покрытия потребности. Цена не рассчитана.",
+            )
+        await run.checkpoint()
+        return None, {}
     unit_cost = stock_row.unit_cost_byn if stock_row is not None else Decimal(0)
     offer_unit = (stock_cost + purchase_cost) / needed
     if offer_unit <= 0:
@@ -781,7 +835,10 @@ async def run_mvp(
             ),
             run,
             prefix="quantity",
+            round_limit=settings.web_max_question_rounds,
         )
+        if not _blocked(run, ("extraction",)):
+            _incomplete(run, "Количество товара не подтверждено. Цена не рассчитана.")
         await run.checkpoint()
         return
     supply_input = {
@@ -835,6 +892,8 @@ async def run_mvp(
         )
     if result is None:
         return
+    if any(item.get("status") in {"SKIPPED", "DEFERRED"} for item in run.questions):
+        result = result.model_copy(update={"preliminary": True})
     if view.solver_result is None:
         run.view = await _post_job(
             http,
@@ -893,8 +952,12 @@ async def run_mvp(
     )
     if _blocked(run, ("risk",)):
         return
+    if any(item.get("status") in {"SKIPPED", "DEFERRED"} for item in run.questions):
+        result = result.model_copy(update={"preliminary": True})
     artifacts, raw = await _documents(http, settings, run, view, result)
     if _blocked(run, ("document",)):
+        return
+    if not artifacts:
         return
     run.artifacts.update(artifacts)
     await run.checkpoint()
@@ -910,5 +973,7 @@ async def run_mvp(
         },
     )
     if run.report is not None:
-        run.report["preliminary"] = False
+        run.report["preliminary"] = any(
+            item.get("status") in {"SKIPPED", "DEFERRED"} for item in run.questions
+        )
     await run.checkpoint()

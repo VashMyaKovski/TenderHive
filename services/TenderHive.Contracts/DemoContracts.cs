@@ -63,14 +63,14 @@ public sealed record DemoRoleDto(
 public sealed record DemoQuestionDto(
     string QuestionId, string Audience, string? Role, string Question, string Reason, bool Answered,
     string? Answer = null, IReadOnlyList<JsonElement>? Evidence = null,
-    IReadOnlyList<int>? Sources = null);
+    IReadOnlyList<int>? Sources = null, string Status = "OPEN", string? ClosureReason = null);
 
 public sealed record DemoReportDto(
     string Verdict, string Status, bool Preliminary, IReadOnlyList<JsonElement> PriceOptions,
     JsonElement? Estimate, IReadOnlyList<string> Reasons, IReadOnlyList<JsonElement> Risks,
     JsonElement? Position, IReadOnlyList<JsonElement> Sources);
 
-public sealed record DemoAnswerInput(string QuestionId, string Answer);
+public sealed record DemoAnswerInput(string QuestionId, string Answer, bool SkipForTest = false);
 
 public sealed record DemoRetryInput(string Role);
 
@@ -95,4 +95,4 @@ public sealed record DemoRunDto(
     string? LotId = null,
     IReadOnlyList<DemoRoleDto>? Roles = null,
     IReadOnlyList<DemoQuestionDto>? Questions = null,
-    DemoReportDto? Report = null);
+    DemoReportDto? Report = null, bool CanSkipQuestions = false);

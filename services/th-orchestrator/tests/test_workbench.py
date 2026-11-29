@@ -63,6 +63,8 @@ def _settings() -> WorkbenchSettings:
             "web_url": "http://th-workbench:8000",
             "web_port": 8000,
             "web_max_runs": 3,
+            "web_max_question_rounds": 2,
+            "web_allow_test_question_skip": False,
             "web_margin_threshold_percent": "10",
             "web_penalty_threshold_percent": "0.1",
             "web_profile_ref": "demo-profile",
@@ -344,8 +346,204 @@ def test_answered_question_does_not_reopen_on_repeated_model_output() -> None:
         model_calls=[],
         trace_id=uuid4(),
     )
-    mvp_flow._questions(result, run, prefix="legal")
+    mvp_flow._questions(result, run, prefix="legal", round_limit=2)
     assert run.questions == [question]
+
+
+def test_rephrased_questions_stop_after_configured_round_limit() -> None:
+    run = _run(_shortage_input())
+    for index in range(4):
+        result = AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role="legal",
+            status="NEEDS_REVIEW",
+            result={
+                "questions": [
+                    {
+                        "question": f"Уточните условие {index}",
+                        "reason": "Нужен источник",
+                        "audience": "LAWYER",
+                        "source_ids": [1],
+                    }
+                ]
+            },
+            evidence=[],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+        mvp_flow._questions(result, run, prefix="legal", round_limit=2)
+        question = run.questions[-1]
+        if index < 2:
+            assert question["status"] == "OPEN"
+            question["status"] = "ANSWERED"
+            question["answer"] = "Подтверждено"
+        else:
+            assert question["status"] == "DEFERRED"
+    assert not mvp_flow._blocked(run, ("legal",))
+    assert run.phase == "incomplete"
+
+
+def test_skipped_system_question_is_not_recreated_and_price_is_not_invented() -> None:
+    run = _run(_shortage_input())
+    question: dict[str, JsonValue] = {
+        "question_id": "stock-shortage",
+        "role": "supply",
+        "status": "SKIPPED",
+    }
+    run.questions.append(question)
+    mvp_flow._remember_question(run, {**question, "status": "OPEN"})
+    assert run.questions == [question]
+    assert run.phase == "incomplete"
+
+
+def test_answer_contract_requires_answer_unless_explicitly_skipped() -> None:
+    question_id = uuid4()
+    with raises(ValidationError):
+        workbench.AnswerQuestionInput(question_id=question_id, answer=" ")
+    assert workbench.AnswerQuestionInput(question_id=question_id, answer="", skip_for_test=True)
+    with raises(ValidationError):
+        workbench.AnswerQuestionInput(
+            question_id=question_id, answer="Confirmed", skip_for_test=True
+        )
+
+
+def test_test_skip_is_gated_and_does_not_rerun_the_skipped_role(monkeypatch: MonkeyPatch) -> None:
+    reused_role: list[bool] = []
+
+    async def prepare(http: httpx.AsyncClient, settings: WorkbenchSettings, run: Run) -> None:
+        if not run.questions:
+            for index in range(2):
+                run.questions.append(
+                    {
+                        "question_id": str(uuid5(run.id, str(index))),
+                        "role": "legal",
+                        "audience": "LAWYER",
+                        "question": f"Question {index}",
+                        "reason": "Unknown",
+                        "status": "OPEN",
+                    }
+                )
+        else:
+            reused_role.append("legal" in run.role_results)
+        run.role_results["legal"] = AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role="legal",
+            status="NEEDS_REVIEW",
+            result={},
+            evidence=[],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+
+    monkeypatch.setattr(workbench, "run_mvp", prepare)
+    for enabled in (False, True):
+        settings = _settings().model_copy(update={"web_allow_test_question_skip": enabled})
+        with TestClient(workbench.create_app(settings), base_url="http://localhost:8787") as client:
+            incoming = {**_incoming("source.txt", b"Published tender terms."), "no_own_stock": True}
+            created = client.post("/api/workbench/runs", json=incoming)
+            assert created.status_code == 202
+            run_id = created.json()["id"]
+            state = client.get(f"/api/workbench/runs/{run_id}").json()
+            assert state["can_skip_questions"] is enabled
+            question_id = str(uuid5(UUID(run_id), "0"))
+            path = f"/api/workbench/runs/{run_id}/questions/answer"
+            response = client.post(
+                path, json={"question_id": question_id, "answer": "", "skip_for_test": True}
+            )
+            assert response.status_code == (202 if enabled else 403)
+            if enabled:
+                skipped = response.json()["questions"][0]
+                assert skipped["status"] == "SKIPPED" and skipped["answer"] is None
+                assert skipped["answered"] is False
+                assert response.json()["roles"][0]["status"] == "NEEDS_REVIEW"
+                assert (
+                    client.post(
+                        path, json={"question_id": question_id, "answer": "", "skip_for_test": True}
+                    ).status_code
+                    == 409
+                )
+                second_id = str(uuid5(UUID(run_id), "1"))
+                assert (
+                    client.post(
+                        path, json={"question_id": second_id, "answer": "", "skip_for_test": True}
+                    ).status_code
+                    == 202
+                )
+                finished = client.get(f"/api/workbench/runs/{run_id}").json()
+                assert finished["phase"] == "incomplete"
+                assert all(question["status"] == "SKIPPED" for question in finished["questions"])
+                assert reused_role[-1] is True
+                mixed = client.post("/api/workbench/runs", json=incoming).json()["id"]
+                mixed_path = f"/api/workbench/runs/{mixed}/questions/answer"
+                assert (
+                    client.post(
+                        mixed_path,
+                        json={
+                            "question_id": str(uuid5(UUID(mixed), "0")),
+                            "answer": "A real clarification",
+                        },
+                    ).status_code
+                    == 202
+                )
+                assert (
+                    client.post(
+                        mixed_path,
+                        json={
+                            "question_id": str(uuid5(UUID(mixed), "1")),
+                            "answer": "",
+                            "skip_for_test": True,
+                        },
+                    ).status_code
+                    == 202
+                )
+                client.get(f"/api/workbench/runs/{mixed}")
+                assert reused_role[-1] is False
+
+
+async def test_skipped_question_is_not_sent_as_a_confirmed_answer(monkeypatch: MonkeyPatch) -> None:
+    run = _run(_shortage_input())
+    run.questions.append(
+        {"role": "legal", "question": "Подтвердите норму", "status": "SKIPPED", "answer": None}
+    )
+    captured: list[dict[str, object]] = []
+
+    async def ask(
+        http: httpx.AsyncClient,
+        settings: WorkbenchSettings,
+        view: JobView,
+        role: AgentRole,
+        payload: dict[str, object],
+    ) -> AgentResult:
+        captured.append(payload)
+        return AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role=role,
+            status="DONE",
+            result={},
+            evidence=[],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+
+    monkeypatch.setattr(mvp_flow, "agent", ask)
+    async with httpx.AsyncClient() as http:
+        await mvp_flow._call(
+            http,
+            _settings(),
+            run,
+            _view(run),
+            "legal",
+            {
+                "evidence": [{"source_id": 1, "text": "Legal clause", "category": "tender"}],
+            },
+        )
+    evidence = captured[0]["evidence"]
+    assert isinstance(evidence, list)
+    assert "Ответ отсутствует" in evidence[-1]["text"]
+    assert "Данные не подтверждены" in evidence[-1]["text"]
 
 
 def _card(run: Run, *, risk: bool = False) -> ReviewCard:

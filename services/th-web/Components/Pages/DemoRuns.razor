@@ -178,7 +178,7 @@
                     <p><strong>@RecommendationLabel(report.Verdict)</strong>
                         @if (report.Preliminary)
                         {
-                            <span class="badge warn">Предварительно: проверка ещё не завершена</span>
+                            <span class="badge warn">Предварительно: данные не полностью подтверждены</span>
                         }
                     </p>
                     @if (report.PriceOptions.Count > 0)
@@ -227,6 +227,11 @@
                                 <p class="badge ok">Ответ принят</p>
                                 <p>@question.Answer</p>
                             }
+                            else if (question.Status is "SKIPPED" or "DEFERRED")
+                            {
+                                <p class="badge warn">@(question.Status == "SKIPPED" ? "Пропущено для теста" : "Лимит уточнений исчерпан")</p>
+                                <p>@question.ClosureReason</p>
+                            }
                             else if (CanAnswer(question))
                             {
                                 <label for="@($"answer-{question.QuestionId}")">Ответ</label>
@@ -234,6 +239,11 @@
                                 <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@(busy || active.IsRunning)">Отправить ответ</button>
                             }
                             else { <p class="muted">Ответ ожидается от назначенной роли.</p> }
+                            @if (!question.Answered && question.Status == "OPEN" && active.CanSkipQuestions && active.CanReviewExtraction)
+                            {
+                                <button class="secondary" type="button" @onclick="() => SkipQuestionAsync(question)" disabled="@(busy || active.IsRunning)">Пропустить для теста</button>
+                                <p class="muted">Пропуск не подтверждает данные. Итог останется неполным.</p>
+                            }
                         </fieldset>
                     }
                 </section>

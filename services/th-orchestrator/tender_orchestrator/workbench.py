@@ -15,7 +15,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from psycopg import Error as PostgresError
-from pydantic import BaseModel, StringConstraints, ValidationError
+from pydantic import BaseModel, StringConstraints, ValidationError, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
@@ -38,7 +38,7 @@ from tender_orchestrator.workbench_inputs import (
 from tender_orchestrator.workbench_store import WorkbenchStore
 
 _STATIC = Path(__file__).with_name("web_static")
-_FINISHED = {"done", "declined", "failed", "needs_clarification", "extraction_failed"}
+_FINISHED = {"done", "declined", "failed", "needs_clarification", "extraction_failed", "incomplete"}
 _LOG = logging.getLogger("uvicorn.error.workbench")
 _ARTIFACT_MIMES = {
     "offer.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -90,7 +90,16 @@ class RetryExtraction(Contract):
 
 class AnswerQuestionInput(Contract):
     question_id: UUID
-    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
+    skip_for_test: bool = False
+
+    @model_validator(mode="after")
+    def validate_action(self) -> AnswerQuestionInput:
+        if not self.skip_for_test and not self.answer:
+            raise ValueError("Укажите ответ на вопрос.")
+        if self.skip_for_test and self.answer:
+            raise ValueError("Пропуск не должен содержать ответ.")
+        return self
 
 
 class RetryRoleInput(Contract):
@@ -101,6 +110,9 @@ class RetryRoleInput(Contract):
 
 
 def create_app(settings: WorkbenchSettings) -> FastAPI:
+    def present(run: Run) -> dict[str, object]:
+        return {**run.snapshot(), "can_skip_questions": settings.web_allow_test_question_skip}
+
     runs: dict[UUID, Run] = {}
     load_lock = asyncio.Lock()
     dsn, storage = settings.web_database_dsn, settings.web_storage_dir
@@ -279,11 +291,11 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         except HTTPException:
             del runs[run_id]
             raise
-        return run.snapshot()
+        return present(run)
 
     @app.get("/api/workbench/runs/{run_id}")
     async def status(run: Annotated[Run, Depends(get_run)]) -> dict[str, object]:
-        return run.snapshot()
+        return present(run)
 
     @app.post(
         "/api/workbench/runs/{run_id}/extraction/confirm",
@@ -315,7 +327,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
             run.extraction_review = earlier
             run.extraction_confirmed = False
             raise
-        return run.snapshot()
+        return present(run)
 
     @app.post(
         "/api/workbench/runs/{run_id}/extraction/retry",
@@ -335,7 +347,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         except HTTPException:
             run.extraction_review = earlier
             raise
-        return run.snapshot()
+        return present(run)
 
     @app.post(
         "/api/workbench/runs/{run_id}/decision",
@@ -371,7 +383,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
                 status_code=422, detail="Подтверждение поставки относится к карточке дефицита."
             )
         await launch(run, (card, body))
-        return run.snapshot()
+        return present(run)
 
     @app.post(
         "/api/workbench/runs/{run_id}/questions/answer",
@@ -390,13 +402,19 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         )
         if question is None or question.get("status") != "OPEN":
             raise HTTPException(status_code=409, detail="Вопрос уже закрыт или не найден.")
-        question["status"] = "ANSWERED"
-        question["answer"] = body.answer
-        question["answered_at"] = datetime.now(UTC).isoformat()
+        if body.skip_for_test and not settings.web_allow_test_question_skip:
+            raise HTTPException(status_code=403, detail="Тестовый пропуск вопросов отключён.")
+        question["status"] = "SKIPPED" if body.skip_for_test else "ANSWERED"
+        question["answer"] = None if body.skip_for_test else body.answer
+        if body.skip_for_test:
+            question["closure_reason"] = "Пропущено для теста. Данные не подтверждены."
+        question["skipped_at" if body.skip_for_test else "answered_at"] = datetime.now(
+            UTC
+        ).isoformat()
         role = str(question.get("role", ""))
         if any(item.get("role") == role and item.get("status") == "OPEN" for item in run.questions):
             await run.checkpoint()
-            return run.snapshot()
+            return present(run)
         dependencies = {
             "extraction": {"extraction", "supply", "resource", "estimate", "risk", "document"},
             "legal": {"legal", "risk", "document"},
@@ -406,13 +424,25 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
             "risk": {"risk", "document"},
             "document": {"document"},
         }
-        for affected in dependencies.get(role, {role}):
+        affected_roles = dependencies.get(role, {role})
+        answered_in_round = any(
+            item.get("role") == role
+            and item.get("status") == "ANSWERED"
+            and item.get("round", 1) == question.get("round", 1)
+            for item in run.questions
+        )
+        if body.skip_for_test and not answered_in_round:
+            affected_roles = affected_roles - {role}
+        for affected in affected_roles:
             run.role_results.pop(affected, None)
             run.stage_errors.pop(affected, None)
         run.attempt += 1
-        run.report = None
+        if role in {"risk", "document"} and run.report is not None:
+            run.report["preliminary"] = True
+        else:
+            run.report = None
         await launch(run)
-        return run.snapshot()
+        return present(run)
 
     @app.post(
         "/api/workbench/runs/{run_id}/retry",
@@ -434,7 +464,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         run.report = None
         run.attempt += 1
         await launch(run)
-        return run.snapshot()
+        return present(run)
 
     @app.get("/api/workbench/runs/{run_id}/documents/{file_id}")
     async def document(file_id: UUID, run: Annotated[Run, Depends(get_run)]) -> Response:
@@ -452,7 +482,7 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
 
     @app.get("/api/workbench/runs/{run_id}/artifacts/{name}")
     async def artifact(name: str, run: Annotated[Run, Depends(get_run)]) -> Response:
-        if run.phase not in {"done", "awaiting_answers"} or name not in run.artifacts:
+        if run.phase not in {"done", "awaiting_answers", "incomplete"} or name not in run.artifacts:
             raise HTTPException(status_code=404, detail="Файл комплекта пока недоступен.")
         body = run.artifacts[name]
         response = _file(body, name, _ARTIFACT_MIMES[name])

@@ -14,6 +14,25 @@ public sealed class DemoRunsTests
     private static readonly UserContext Stranger = new("other-specialist", AppRole.TenderSpecialist);
 
     [Fact]
+    public async Task Only_owner_can_skip_a_question_when_test_skip_is_enabled()
+    {
+        using var fixture = new DemoFixture();
+        var questionId = fixture.OpenQuestion();
+        var input = new DemoAnswerInput(questionId, string.Empty, SkipForTest: true);
+        var disabled = await Assert.ThrowsAsync<ApiException>(() => fixture.Runs.AnswerQuestionAsync(
+            fixture.Run.Id, input, Owner, CancellationToken.None));
+        Assert.Equal(403, disabled.StatusCode);
+        fixture.EnableTestSkip();
+        var reviewer = await Assert.ThrowsAsync<ApiException>(() => fixture.Runs.AnswerQuestionAsync(
+            fixture.Run.Id, input, Reviewer, CancellationToken.None));
+        Assert.Equal(403, reviewer.StatusCode);
+        var updated = await fixture.Runs.AnswerQuestionAsync(fixture.Run.Id, input, Owner, CancellationToken.None);
+        var question = Assert.Single(updated.Questions!);
+        Assert.False(question.Answered);
+        Assert.Equal("SKIPPED", question.Status);
+    }
+
+    [Fact]
     public async Task Assigned_question_is_visible_without_a_legacy_card_and_reviewer_retains_access()
     {
         using var fixture = new DemoFixture();
@@ -194,6 +213,7 @@ public sealed class DemoRunsTests
         public DemoRuns BuildGateway() => new(new DemoWorkbenchClient(_http), new DemoRunRegistry(_grantsFile));
 
         public void CompleteRun() => Run = Run with { Card = null, Status = "DONE", Phase = "done" };
+        public void EnableTestSkip() => Run = Run with { CanSkipQuestions = true };
 
         public string OpenQuestion()
         {
@@ -224,7 +244,10 @@ public sealed class DemoRunsTests
             {
                 var answer = await request.Content!.ReadFromJsonAsync<DemoAnswerInput>(JsonContract.Options, ct);
                 Assert.Equal(Assert.Single(Run.Questions!).QuestionId, answer!.QuestionId);
-                Run = Run with { Questions = Run.Questions!.Select(question => question with { Answered = true, Answer = answer.Answer }).ToArray() };
+                Run = Run with { Questions = Run.Questions!.Select(question => question with {
+                    Answered = !answer.SkipForTest, Answer = answer.SkipForTest ? null : answer.Answer,
+                    Status = answer.SkipForTest ? "SKIPPED" : "ANSWERED"
+                }).ToArray() };
             }
             else if (path == $"/api/workbench/runs/{Run.Id:D}/artifacts/offer.pdf")
             {

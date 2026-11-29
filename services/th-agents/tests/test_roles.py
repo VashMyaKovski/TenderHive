@@ -423,10 +423,12 @@ async def test_document_question_preserves_explanation_and_produces_no_files() -
     assert questions[0]["reason"] == "Неясно, включена ли доставка."
 
 
-async def test_mvp_document_renders_pdf_and_xlsx_without_final_approval() -> None:
+@pytest.mark.parametrize("preliminary", [False, True])
+async def test_mvp_document_renders_pdf_and_xlsx_without_final_approval(preliminary: bool) -> None:
     payload = document_task()
     original = payload["input"]
     assert isinstance(original, dict)
+    original["solver_result"]["preliminary"] = preliminary
     payload["input"] = {
         "solver_result": original["solver_result"],
         "evidence": [
@@ -462,4 +464,9 @@ async def test_mvp_document_renders_pdf_and_xlsx_without_final_approval() -> Non
             downloaded = await client.get(ORIGIN + artifact.file_path)
             assert sha256(downloaded.content).hexdigest() == artifact.checksum
             if artifact.kind == "PDF":
-                assert "32 BYN" in PdfReader(BytesIO(downloaded.content)).pages[0].extract_text()
+                text = PdfReader(BytesIO(downloaded.content)).pages[0].extract_text()
+                assert "32 BYN" in text
+                assert ("PRELIMINARY:" in text) is preliminary
+            else:
+                with ZipFile(BytesIO(downloaded.content)) as workbook:
+                    assert ("Статус" in workbook.read("xl/workbook.xml").decode()) is preliminary

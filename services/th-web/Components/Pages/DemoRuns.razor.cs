@@ -111,7 +111,7 @@ public partial class DemoRuns
         {
             while (!gone && await timer.WaitForNextTickAsync(token))
             {
-                if (run?.Phase is "done" or "failed" or "declined" or "cancelled" or "needs_clarification")
+                if (run?.Phase is "done" or "failed" or "declined" or "cancelled" or "needs_clarification" or "incomplete")
                 {
                     return;
                 }
@@ -542,6 +542,17 @@ public partial class DemoRuns
         }
     });
 
+    private async Task SkipQuestionAsync(DemoQuestionDto question) => await RunActionAsync(async token =>
+    {
+        var updated = await Gateway.AnswerDemoQuestionAsync(activeRunId(),
+            new DemoAnswerInput(question.QuestionId, string.Empty, SkipForTest: true), token);
+        if (!token.IsCancellationRequested)
+        {
+            runRevision++;
+            SetRun(updated);
+        }
+    });
+
     private Guid activeRunId() => run?.Id ?? Guid.Empty;
 
     private async Task DownloadAsync(Guid id, string name) => await RunActionAsync(async token =>
@@ -690,6 +701,7 @@ public partial class DemoRuns
         (_, "awaiting_extraction_confirmation") => "Ждёт проверки документов",
         (_, "extraction_failed") => "Ошибка обработки документов",
         (_, "awaiting_answers") => "Ожидает ответа сотрудника",
+        (_, "incomplete") => "Завершено с неполными данными",
         (_, "agent_failed") => "Нужен повтор этапа",
         ("DONE", _) => "Анализ завершён",
         ("ERROR", _) => "Анализ остановлен",
@@ -738,6 +750,7 @@ public partial class DemoRuns
         "NEEDS_REVIEW" => "Требуется проверка",
         "FAILED" => "Ошибка",
         "PENDING" => "Ожидает предыдущих этапов",
+        "BLOCKED" => "Не выполнено: недостаточно данных",
         "RUNNING" => "Выполняется",
         _ => status
     };
@@ -776,7 +789,7 @@ public partial class DemoRuns
         {
             var role = active.Roles?.FirstOrDefault(item => item.Role == name);
             var lastMessage = active.Messages.LastOrDefault(item => item.To == name || item.Agent == name);
-            yield return role ?? new DemoRoleDto(name, lastMessage?.Status == "SENT" ? "RUNNING" : "PENDING",
+            yield return role ?? new DemoRoleDto(name, active.Phase == "incomplete" ? "BLOCKED" : lastMessage?.Status == "SENT" ? "RUNNING" : "PENDING",
                 JsonSerializer.SerializeToElement(new { }), [], null, null, null);
         }
     }

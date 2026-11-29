@@ -178,6 +178,13 @@ def _pdf(path: Path, result: SolverResult, font_name: str, narrative: str | None
             if line.strip():
                 content.append(Paragraph(escape(_text(line.strip())), body))
         content.append(Spacer(1, 12))
+    if result.preliminary:
+        content.insert(
+            1,
+            Paragraph(
+                "PRELIMINARY: Предварительный отчёт, данные не полностью подтверждены.", body
+            ),
+        )
     if not result.risks:
         content.append(Paragraph("No risks recorded in the approved result.", body))
     for risk in result.risks:
@@ -199,6 +206,10 @@ def _pdf(path: Path, result: SolverResult, font_name: str, narrative: str | None
 
 def _xlsx(path: Path, result: SolverResult) -> None:
     with Workbook(str(path), {"strings_to_formulas": False, "strings_to_urls": False}) as workbook:
+        if result.preliminary:
+            status = workbook.add_worksheet("Статус")
+            status.write_string(0, 0, "Предварительный отчёт: данные не полностью подтверждены.")
+            status.set_column(0, 0, 90)
         sheet = workbook.add_worksheet("Estimate")
         header = workbook.add_format({"bold": True, "bg_color": "#D8E5ED"})
         amount = workbook.add_format({"num_format": "#,##0.00##"})

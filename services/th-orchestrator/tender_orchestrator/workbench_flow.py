@@ -64,6 +64,8 @@ class WorkbenchSettings(DemoSettings):
     web_margin_threshold_percent: Percent
     web_penalty_threshold_percent: Percent
     web_profile_ref: str
+    web_max_question_rounds: Annotated[int, Field(ge=1, le=5)]
+    web_allow_test_question_skip: bool
     web_service_token: Annotated[SecretStr, Field(min_length=32)] | None = None
     web_docintel_url: HttpUrl | None = None
     web_database_dsn: SecretStr | None = None
@@ -124,6 +126,11 @@ class Run:
             return "agent_failed"
         if any(item.get("status") == "OPEN" for item in self.questions):
             return "awaiting_answers"
+        if not self.is_running and (
+            any(item.get("status") in {"SKIPPED", "DEFERRED"} for item in self.questions)
+            or (self.report is not None and self.report.get("preliminary") is True)
+        ):
+            return "incomplete"
         if self.extraction_review is not None and not self.extraction_confirmed:
             if self.extraction_review.status in {"FAILED", "REJECTED"}:
                 return "extraction_failed"
@@ -233,7 +240,7 @@ class Run:
                 {"name": name, "url": f"/api/workbench/runs/{self.id}/artifacts/{name}"}
                 for name in self.artifacts
             ]
-            if self.phase in {"done", "awaiting_answers"}
+            if self.phase in {"done", "awaiting_answers", "incomplete"}
             else [],
             "lot_id": self.lot_id,
             "document_categories": {

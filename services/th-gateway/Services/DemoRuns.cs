@@ -105,7 +105,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
             throw new ApiException(404, "Файл комплекта не найден.");
         }
         var run = await GetVisibleAsync(id, access, actor, ct);
-        if (run.Status != "DONE" || run.Phase is not ("done" or "awaiting_answers") ||
+        if (run.Status != "DONE" || run.Phase is not ("done" or "awaiting_answers" or "incomplete") ||
             DemoWorkbenchClient.ArtifactContentType(name) is null ||
             !run.Artifacts.Any(artifact => artifact.Name == name))
         {
@@ -127,7 +127,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
         var run = await GetVisibleAsync(id, access, actor, ct);
         var question = run.Questions?.FirstOrDefault(item => item.QuestionId == input.QuestionId)
             ?? throw new ApiException(404, "Вопрос не найден.");
-        var allowed = question.Audience switch
+        var allowed = input.SkipForTest ? access.IsOwner(actor) && run.CanSkipQuestions : question.Audience switch
         {
             "LAWYER" => actor.Role == AppRole.Lawyer,
             _ => actor.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead
@@ -136,7 +136,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
         {
             throw new ApiException(403, "Ответ на этот вопрос назначен другой роли.");
         }
-        if (string.IsNullOrWhiteSpace(input.Answer))
+        if ((!input.SkipForTest && string.IsNullOrWhiteSpace(input.Answer)) || (input.SkipForTest && !string.IsNullOrWhiteSpace(input.Answer)))
         {
             throw new ApiException(422, "Укажите ответ на вопрос.");
         }
@@ -188,7 +188,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
 
     private static bool CanRead(DemoRunDto run, DemoRunAccess access, UserContext actor) =>
         access.CanReadWithoutOpenCard(actor) || CanDecide(run.Card, actor) ||
-        run.Questions?.Any(question => !question.Answered && (question.Audience switch
+        run.Questions?.Any(question => !question.Answered && question.Status == "OPEN" && (question.Audience switch
         {
             "LAWYER" => actor.Role == AppRole.Lawyer,
             "SPECIALIST" => actor.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead,
@@ -209,7 +209,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
     {
         Card = run.Card is null ? null : run.Card with { CanDecide = CanDecide(run.Card, actor) },
         CanReviewExtraction = owner,
-        Artifacts = owner && run.Status == "DONE" && run.Phase is "done" or "awaiting_answers"
+        Artifacts = owner && run.Status == "DONE" && run.Phase is "done" or "awaiting_answers" or "incomplete"
             ? run.Artifacts.Where(file => DemoWorkbenchClient.ArtifactContentType(file.Name) is not null)
                 .Select(file => file with { Url = $"/api/demo/runs/{run.Id:D}/artifacts/{file.Name}" }).ToArray()
             : []
