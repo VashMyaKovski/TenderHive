@@ -176,6 +176,25 @@ class StructuredResponse(Contract):
     trace_id: UUID
 
 
+class OfferSummaryAnswer(Contract):
+    kind: Literal["offer_summary"]
+    summary: str
+    conditions: list[str] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)
+    confidence: Confidence
+
+
+class SummaryResponse(Contract):
+    job_id: UUID
+    answer: OfferSummaryAnswer
+    confidence: Confidence
+    model_version: Identifier
+    prompt_version: Identifier
+    masked: Literal[True]
+    cached: bool
+    trace_id: UUID
+
+
 class ModelGateway:
     def __init__(self, client: httpx.AsyncClient, timeout_seconds: float) -> None:
         self._client = client
@@ -298,6 +317,50 @@ class ModelGateway:
             item.source_id = source_ids[item.source_id]
         for question in answer.questions:
             question.source_ids = [source_ids[source] for source in question.source_ids]
+        return result
+
+    async def summarize(
+        self,
+        job_id: UUID,
+        trace_id: UUID,
+        prompt_version: Identifier,
+        context: Sequence[Mapping[str, str]],
+    ) -> SummaryResponse:
+        """Call the bounded one-page summary task and verify the response envelope."""
+        if not context or len(context) > 12 or any(not item.get("text") for item in context):
+            raise GatewayFailure("invalid_context", trace_id)
+        payload = {
+            "job_id": str(job_id),
+            "task": "offer_summary",
+            "context": list(context),
+            "prompt_version": prompt_version,
+            "mask": True,
+            "trace_id": str(trace_id),
+        }
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                response = await self._client.post(
+                    "/api/v1/invoke", json=payload, headers={"X-Trace-Id": str(trace_id)}
+                )
+        except TimeoutError, httpx.TimeoutException:
+            raise GatewayFailure("gateway_timeout", trace_id) from None
+        except httpx.RequestError:
+            raise GatewayFailure("gateway_transport_error", trace_id) from None
+        try:
+            if response.status_code != 200:
+                raise self._failure(response, job_id, trace_id)
+            result = SummaryResponse.model_validate_json(response.content)
+        except ValidationError:
+            raise GatewayFailure("invalid_gateway_response", trace_id) from None
+        if (
+            result.job_id != job_id
+            or result.trace_id != trace_id
+            or result.prompt_version != prompt_version
+            or result.answer.kind != "offer_summary"
+            or result.answer.confidence != result.confidence
+            or not result.answer.summary.strip()
+        ):
+            raise GatewayFailure("invalid_gateway_response", trace_id)
         return result
 
     @staticmethod

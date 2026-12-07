@@ -1,4 +1,5 @@
 import asyncio
+import json
 from hashlib import sha256
 from io import BytesIO
 from uuid import uuid4
@@ -373,6 +374,61 @@ async def test_document_requires_trusted_final_approval_and_renders_valid_files(
         client.headers.clear()
         blocked = await client.get(ORIGIN + Artifact.model_validate(references[0]).file_path)
         assert blocked.status_code == 401
+
+
+async def test_document_with_summary_renders_one_page_and_keeps_full_pdf() -> None:
+    payload = document_task()
+
+    def summary_response(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["task"] == "offer_summary"
+        assert body["prompt_version"] == "v5"
+        assert len(body["context"]) == 4
+        return httpx.Response(
+            200,
+            json={
+                "job_id": body["job_id"],
+                "trace_id": body["trace_id"],
+                "prompt_version": "v5",
+                "model_version": "fixture/summary",
+                "confidence": 0.9,
+                "masked": True,
+                "cached": False,
+                "answer": {
+                    "kind": "offer_summary",
+                    "summary": "Краткое резюме предложения для человека.\n\n"
+                    "Цена и маржа подтверждены проверенным расчётом.",
+                    "conditions": ["Уточнить количество"],
+                    "next_steps": ["Проверить полный отчёт"],
+                    "confidence": 0.9,
+                },
+            },
+        )
+
+    async with agent(summary_response, MemoryLedger(), summary_prompt_version="v5") as client:
+        client.headers["Authorization"] = f"Bearer {TEST_ARTIFACT_TOKEN}"
+        completed = get_result(await send(client, ORIGIN, payload))
+
+        references = completed.result["artifacts"]
+        assert isinstance(references, list) and len(references) == 4
+        artifacts = [Artifact.model_validate(item) for item in references]
+        summary = next(item for item in artifacts if item.version == "summary-v1")
+        full = next(
+            item for item in artifacts if item.kind == "PDF" and item.version != "summary-v1"
+        )
+        assert summary.kind == "PDF"
+        response = await client.get(ORIGIN + summary.file_path)
+        full_response = await client.get(ORIGIN + full.file_path)
+        assert response.status_code == 200 and full_response.status_code == 200
+        report = PdfReader(BytesIO(response.content))
+        full_report = PdfReader(BytesIO(full_response.content))
+        assert len(report.pages) == 1
+        assert report.metadata is not None and full_report.metadata is not None
+        assert report.metadata.title == "Краткое резюме предложения"
+        assert full_report.metadata.title == "Tender risk report"
+        assert response.content != full_response.content
+        assert completed.model_calls[-1].prompt_version == "v5"
+        assert completed.model_calls[-1].model_version == "fixture/summary"
 
 
 async def test_document_question_preserves_explanation_and_produces_no_files() -> None:

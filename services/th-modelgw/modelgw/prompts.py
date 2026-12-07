@@ -79,6 +79,18 @@ _QUESTION_ANSWER_PROMPT = (
     "The answer is a draft for a human to verify; do not make a final decision."
 )
 
+_OFFER_SUMMARY_PROMPT = (
+    _ROLE + "Write a concise one-page offer summary for a human reviewer. "
+    "Use only the supplied verified facts. Never invent or change a figure, date, supplier, "
+    "requirement or conclusion. "
+    'Return {"kind": "offer_summary", "summary": string, "conditions": [string], '
+    '"next_steps": [string], "confidence": number}. '
+    "The summary value must be plain text of 2-3 short paragraphs in the language of the "
+    "evidence, at most 3000 characters. Include the recommendation, price, cost, margin, "
+    "key requirements, material risks and next steps. Do not put JSON, code blocks or raw "
+    "field names inside the summary. conditions and next_steps are short bullet phrases."
+)
+
 PROMPTS = MappingProxyType(
     {
         "v1": MappingProxyType(
@@ -117,6 +129,7 @@ PROMPTS = MappingProxyType(
             }
         ),
         "v4": MappingProxyType({"question_answer": _QUESTION_ANSWER_PROMPT}),
+        "v5": MappingProxyType({"offer_summary": _OFFER_SUMMARY_PROMPT}),
     }
 )
 

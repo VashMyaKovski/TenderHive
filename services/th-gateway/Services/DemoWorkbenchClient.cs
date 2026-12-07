@@ -16,6 +16,7 @@ public sealed class DemoWorkbenchClient(HttpClient http)
     {
         "offer.docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "offer.pdf" => "application/pdf",
+        "offer-summary.pdf" => "application/pdf",
         "offer.xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         _ => null
     };

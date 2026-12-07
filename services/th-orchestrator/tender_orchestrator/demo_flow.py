@@ -485,9 +485,7 @@ async def advance(
                 )
                 _verify_content(item, response.content)
                 await asyncio.to_thread(output.mkdir, parents=True, exist_ok=True)
-                await asyncio.to_thread(
-                    (output / f"offer.{item.kind.lower()}").write_bytes, response.content
-                )
+                await asyncio.to_thread((output / item.display_name).write_bytes, response.content)
             view = await _post_job(
                 http,
                 settings,

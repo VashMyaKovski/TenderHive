@@ -617,7 +617,7 @@ async def _generate(
             )
         )
         _verify_content(artifact, reply.content)
-        artifacts[f"offer.{artifact.kind.lower()}"] = reply.content
+        artifacts[artifact.display_name] = reply.content
     run.artifacts.update(artifacts)
     await run.checkpoint()
     view = await _post_job(

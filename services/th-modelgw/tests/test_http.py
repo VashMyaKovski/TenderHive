@@ -36,6 +36,7 @@ SETTINGS = {
     "vision_model": None,
     "prompt_version": "v1",
     "suggestion_prompt_version": "v4",
+    "summary_prompt_version": "v5",
     "confidence_floor": 0.65,
     "timeout_seconds": 0.02,
     "max_retries": 2,
@@ -91,7 +92,7 @@ class MemoryJournal:
         self.results: dict[int, InvocationResult] = {}
 
     async def ready(self, version: str) -> None:
-        assert version in {"v1", "v3", "v4"}
+        assert version in {"v1", "v3", "v4", "v5"}
 
     async def begin(self, invocation: Invocation, replacements: tuple[Replacement, ...]) -> int:
         self.attempts.append((invocation, replacements))
@@ -136,6 +137,7 @@ async def client_for(
             settings.models(),
             settings.prompt_version,
             settings.suggestion_prompt_version,
+            settings.summary_prompt_version,
             0.65,
             "test",
         )
@@ -236,6 +238,63 @@ async def test_question_answer_rejects_an_unknown_source_and_the_active_prompt()
     assert unknown_source.json()["code"] == "invalid_provider_response"
     assert active_prompt.status_code == 422
     assert active_prompt.json()["code"] == "unsupported_prompt_version"
+
+
+async def test_offer_summary_uses_v5_prompt_and_returns_bounded_answer() -> None:
+    def upstream(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        system = payload["messages"][0]["content"]
+        assert '"kind": "offer_summary"' in system
+        assert '"OfferSummary"' in system
+        assert '"StructuredAnswer"' not in system
+        return completion(
+            {
+                "kind": "offer_summary",
+                "summary": "Краткое резюме предложения.",
+                "conditions": ["Уточнить количество"],
+                "next_steps": ["Проверить полный отчёт"],
+                "confidence": 0.9,
+            }
+        )
+
+    payload = {
+        **body(
+            "offer_summary",
+            [{"type": "evidence_text", "text": "Вердикт: PARTICIPATE; цена 2375 BYN."}],
+        ),
+        "prompt_version": "v5",
+    }
+    async with client_for(upstream, MemoryCache()) as client:
+        result = await client.post(PATH, json=payload)
+
+    assert result.status_code == 200
+    assert result.json()["prompt_version"] == "v5"
+    assert result.json()["answer"]["summary"] == "Краткое резюме предложения."
+    assert result.json()["answer"]["conditions"] == ["Уточнить количество"]
+
+
+async def test_offer_summary_rejects_masked_placeholders() -> None:
+    def upstream(_: httpx.Request) -> httpx.Response:
+        return completion(
+            {
+                "kind": "offer_summary",
+                "summary": "[REDACTED_COMMERCIAL]",
+                "confidence": 0.9,
+            }
+        )
+
+    payload = {
+        **body(
+            "offer_summary",
+            [{"type": "evidence_text", "text": "Вердикт: PARTICIPATE; цена 2375 BYN."}],
+        ),
+        "prompt_version": "v5",
+    }
+    async with client_for(upstream, MemoryCache()) as client:
+        result = await client.post(PATH, json=payload)
+
+    assert result.status_code == 502
+    assert result.json()["code"] == "invalid_provider_response"
 
 
 def body(task: str, context: Sequence[object]) -> dict[str, object]:

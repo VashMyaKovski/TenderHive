@@ -113,6 +113,11 @@ async def _ready(journal: PostgresJournal, settings: Settings) -> None:
     await journal.ready(settings.prompt_version)
     if settings.suggestion_prompt_version != settings.prompt_version:
         await journal.ready(settings.suggestion_prompt_version)
+    if settings.summary_prompt_version not in {
+        settings.prompt_version,
+        settings.suggestion_prompt_version,
+    }:
+        await journal.ready(settings.summary_prompt_version)
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -171,11 +176,13 @@ def create_app(settings: Settings) -> FastAPI:
                     models=models,
                     prompt_version=settings.prompt_version,
                     suggestion_prompt_version=settings.suggestion_prompt_version,
+                    summary_prompt_version=settings.summary_prompt_version,
                     confidence_floor=settings.confidence_floor,
                     cache_namespace=(
                         f"{settings.provider}|{base_url}|{embedding_input_type}"
                         f"|{settings.max_completion_tokens}|{settings.reasoning_effort}"
                         f"|{settings.suggestion_prompt_version}"
+                        f"|{settings.summary_prompt_version}"
                     ),
                 )
             }

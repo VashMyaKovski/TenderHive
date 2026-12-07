@@ -8,7 +8,12 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from modelgw.application import ModelCall
 from modelgw.errors import Failure, GatewayError
-from modelgw.schemas import EmbeddingVector, QuestionAnswerSuggestion, StructuredAnswer
+from modelgw.schemas import (
+    EmbeddingVector,
+    OfferSummary,
+    QuestionAnswerSuggestion,
+    StructuredAnswer,
+)
 
 
 class _Message(BaseModel):
@@ -81,6 +86,8 @@ class OpenAICompatibleProvider:
         prompt = call.prompt
         if call.task == "question_answer":
             schema = QuestionAnswerSuggestion.model_json_schema()
+        elif call.task == "offer_summary":
+            schema = OfferSummary.model_json_schema()
         elif call.task not in {"risk_assessment", "vision", "document_draft", "embeddings"}:
             schema = StructuredAnswer.model_json_schema()
         else:

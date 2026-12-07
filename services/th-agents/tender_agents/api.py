@@ -232,7 +232,12 @@ def create_app(
     artifacts = ArtifactStore(settings.artifact_root, settings.pdf_font_path)
     document_token = settings.artifact_token.get_secret_value()
     assessment = Assessment(
-        gateway, ledger, artifacts, settings.task_wait_seconds, settings.task_poll_seconds
+        gateway,
+        ledger,
+        artifacts,
+        settings.task_wait_seconds,
+        settings.task_poll_seconds,
+        settings.summary_prompt_version,
     )
     card = AgentCard(
         name="TenderHive Procurement Agents",

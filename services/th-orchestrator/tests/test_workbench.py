@@ -413,7 +413,15 @@ async def test_document_role_without_artifacts_does_not_crash_the_run(
                         "version": "proposal-v1",
                         "kb_version": view.job.kb_version,
                         "checksum": checksum,
-                    }
+                    },
+                    {
+                        "artifact_id": str(uuid4()),
+                        "kind": "PDF",
+                        "file_path": f"/api/v1/artifacts/{run.id}/{uuid4()}/pdf",
+                        "version": "summary-v1",
+                        "kb_version": view.job.kb_version,
+                        "checksum": checksum,
+                    },
                 ]
             },
             evidence=[],
@@ -429,8 +437,8 @@ async def test_document_role_without_artifacts_does_not_crash_the_run(
         artifacts, raw = await mvp_flow._documents(http, _settings(), run, view, result)
 
     assert len(calls) == 2
-    assert artifacts == {"offer.pdf": content}
-    assert len(raw) == 1
+    assert artifacts == {"offer.pdf": content, "offer-summary.pdf": content}
+    assert len(raw) == 2
     assert run.role_results["document"].status == "DONE"
 
 

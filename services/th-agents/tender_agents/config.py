@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     artifact_root: Path
     pdf_font_path: Path
     artifact_token: SecretStr
+    summary_prompt_version: str | None = None
 
     @model_validator(mode="after")
     def validate_task_timing(self) -> Settings:

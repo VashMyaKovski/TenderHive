@@ -256,6 +256,13 @@ class Artifact(Contract):
     kb_version: NonEmpty
     checksum: Checksum
 
+    @property
+    def display_name(self) -> str:
+        """Stable name used by the dashboard and local download paths."""
+        if self.kind == "PDF" and self.version.startswith("summary"):
+            return "offer-summary.pdf"
+        return f"offer.{self.kind.lower()}"
+
 
 class EmptyResultPart(Contract):
     pass

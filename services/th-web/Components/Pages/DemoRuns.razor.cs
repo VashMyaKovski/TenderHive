@@ -867,6 +867,24 @@ public partial class DemoRuns
         }
     }
 
+    private static string RoleLogSummary(DemoRunDto active)
+    {
+        var roles = RoleCards(active).ToList();
+        var failed = roles.Count(role => role.Status is "FAILED" or "BLOCKED");
+        if (failed > 0)
+        {
+            return $"Требуют внимания: {failed}";
+        }
+        var activeRoles = roles.Count(role => role.Status is "PENDING" or "RUNNING");
+        return activeRoles > 0 ? "Этапы выполняются" : "Все этапы завершены";
+    }
+
+    private static string QuestionPreview(string text)
+    {
+        var normalized = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return normalized.Length <= 110 ? normalized : normalized[..109] + "…";
+    }
+
     private static string RoleError(string error) => error switch
     {
         "invalid_provider_response" or "invalid_gateway_response" => "Модель вернула ответ, который не прошёл проверку формата или источников. Повторите этап.",

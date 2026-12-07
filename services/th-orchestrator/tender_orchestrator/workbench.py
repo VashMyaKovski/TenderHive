@@ -50,6 +50,7 @@ _LOG = logging.getLogger("uvicorn.error.workbench")
 _ARTIFACT_MIMES = {
     "offer.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "offer.pdf": "application/pdf",
+    "offer-summary.pdf": "application/pdf",
     "offer.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 

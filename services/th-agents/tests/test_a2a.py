@@ -69,9 +69,12 @@ async def agent(
     gateway: Callable[[httpx.Request], httpx.Response]
     | Callable[[httpx.Request], Coroutine[None, None, httpx.Response]],
     ledger: RiskLedger | None = None,
+    summary_prompt_version: str | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
     with TemporaryDirectory() as directory:
-        async with _agent_with_storage(gateway, ledger, Path(directory)) as client:
+        async with _agent_with_storage(
+            gateway, ledger, Path(directory), summary_prompt_version
+        ) as client:
             yield client
 
 
@@ -81,6 +84,7 @@ async def _agent_with_storage(
     | Callable[[httpx.Request], Coroutine[None, None, httpx.Response]],
     ledger: RiskLedger | None,
     directory: Path,
+    summary_prompt_version: str | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
     settings = Settings.model_validate(
         {
@@ -101,6 +105,7 @@ async def _agent_with_storage(
             "artifact_root": directory,
             "pdf_font_path": Path(str(reportlab.__file__)).parent / "fonts" / "Vera.ttf",
             "artifact_token": TEST_ARTIFACT_TOKEN,
+            "summary_prompt_version": summary_prompt_version,
         }
     )
     app = create_app(settings, httpx.MockTransport(gateway), ledger or MemoryLedger())

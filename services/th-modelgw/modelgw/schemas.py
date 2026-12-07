@@ -15,6 +15,7 @@ type Task = Literal[
     "risk_review",
     "report_narrative",
     "question_answer",
+    "offer_summary",
 ]
 type Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$")
@@ -219,10 +220,35 @@ class QuestionAnswerSuggestion(Contract):
         return self
 
 
+class OfferSummary(Contract):
+    """A one-page human-readable summary generated from bounded verified facts."""
+
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
+
+    kind: Literal["offer_summary"] = "offer_summary"
+    summary: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6_000)
+    ]
+    conditions: Annotated[
+        list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]],
+        Field(max_length=8),
+    ] = Field(default_factory=list)
+    next_steps: Annotated[
+        list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]],
+        Field(max_length=8),
+    ] = Field(default_factory=list)
+    confidence: Confidence
+
+
 class InferenceResponse(Contract):
     job_id: UUID
     answer: Annotated[
-        RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer | QuestionAnswerSuggestion,
+        RiskAnswer
+        | TextAnswer
+        | EmbeddingAnswer
+        | StructuredAnswer
+        | QuestionAnswerSuggestion
+        | OfferSummary,
         Field(discriminator="kind"),
     ]
     confidence: Confidence

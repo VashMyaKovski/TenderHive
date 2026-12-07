@@ -24,6 +24,7 @@ from tender_agents.completions import completion_event
 from tender_agents.gateway import GatewayFailure, ModelGateway
 from tender_agents.ledger import Claim, RiskLedger
 from tender_agents.roles import AnalysisTask, Evidence, analyze, approved_handoff, finding_result
+from tender_agents.summary import fallback_summary, summary_context
 
 _RISK_OUTCOME = TypeAdapter(Annotated[RiskResultV1 | RiskFailureV1, Field(discriminator="kind")])
 
@@ -89,12 +90,14 @@ class Assessment:
         artifacts: ArtifactStore,
         wait_seconds: float,
         poll_seconds: float,
+        summary_prompt_version: str | None = None,
     ) -> None:
         self._gateway = gateway
         self._ledger = ledger
         self._artifacts = artifacts
         self._wait = wait_seconds
         self._poll = poll_seconds
+        self._summary_prompt_version = summary_prompt_version
 
     async def _claim(self, task: Execution, fingerprint: str, owner: UUID) -> Claim:
         async with asyncio.timeout(self._wait):
@@ -196,11 +199,38 @@ class Assessment:
         )
         if analysis is not None and analysis.status != "DONE":
             return analysis
-        narrative = analysis.result.get("narrative") if analysis is not None else None
+        narrative = (
+            analysis.result.get("narrative")
+            if analysis is not None
+            else getattr(task.input, "narrative", None)
+        )
         if analysis is not None and (not isinstance(narrative, str) or not narrative.strip()):
             raise GatewayFailure("invalid_provider_response", task.trace_id)
         if not isinstance(narrative, str):
             narrative = None
+        summary_text, conditions, next_steps = fallback_summary(task.input.solver_result)
+        summary_calls: list[ModelCall] = []
+        if self._summary_prompt_version is not None:
+            try:
+                summary_response = await self._gateway.summarize(
+                    task.job_id,
+                    task.trace_id,
+                    self._summary_prompt_version,
+                    summary_context(task.input.solver_result, analysis, narrative),
+                )
+            except GatewayFailure:
+                summary_response = None
+            if summary_response is not None:
+                summary_text = summary_response.answer.summary
+                conditions = summary_response.answer.conditions
+                next_steps = summary_response.answer.next_steps
+                summary_calls.append(
+                    ModelCall(
+                        trace_id=summary_response.trace_id,
+                        model_version=summary_response.model_version,
+                        prompt_version=summary_response.prompt_version,
+                    )
+                )
         try:
             artifacts = await asyncio.to_thread(
                 self._artifacts.render,
@@ -208,6 +238,17 @@ class Assessment:
                 fingerprint,
                 narrative,
             )
+            if self._summary_prompt_version is not None:
+                artifacts.append(
+                    await asyncio.to_thread(
+                        self._artifacts.render_summary,
+                        task,
+                        task.input.solver_result,
+                        summary_text,
+                        conditions,
+                        next_steps,
+                    )
+                )
         except ArtifactConflict:
             raise GatewayFailure("task_id_conflict", task.trace_id) from None
         except OSError:
@@ -231,7 +272,11 @@ class Assessment:
         if narrative is not None:
             result["narrative"] = narrative
         return finding_result(
-            task, result, evidence, "DONE", analysis.model_calls if analysis else []
+            task,
+            result,
+            evidence,
+            "DONE",
+            [*(analysis.model_calls if analysis else []), *summary_calls],
         )
 
     async def _save(self, task: Execution, owner: UUID, outcome: Outcome | None) -> None:

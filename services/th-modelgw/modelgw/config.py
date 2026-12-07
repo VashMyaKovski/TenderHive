@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     nvidia_api_key: SecretStr | None = Field(default=None, validation_alias="NVIDIA_API_KEY")
     nvidia_base_url: HttpUrl | None = Field(default=None, validation_alias="NVIDIA_BASE_URL")
     chat_model: Identifier | None = Field(default=None, validation_alias="MODEL_RISK")
+    summary_model: Identifier | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OPENROUTER_SUMMARY_MODEL", "MODEL_GW_SUMMARY_MODEL"),
+    )
     embeddings_model: Identifier | None = Field(default=None, validation_alias="MODEL_EMBEDDING")
     vision_model: Identifier | None = Field(default=None, validation_alias="MODEL_VLM")
     embedding_input_type: Literal["query", "passage"] | None = None
@@ -62,6 +66,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices(
             "SUGGESTION_PROMPT_VERSION", "MODEL_GW_SUGGESTION_PROMPT_VERSION"
         )
+    )
+    summary_prompt_version: Identifier = Field(
+        validation_alias=AliasChoices("SUMMARY_PROMPT_VERSION", "MODEL_GW_SUMMARY_PROMPT_VERSION")
     )
     postgres_dsn: SecretStr
     masking_key: SecretStr | None
@@ -197,6 +204,13 @@ class Settings(BaseSettings):
             raise ValueError("suggestion prompt version is unavailable")
         return version
 
+    @field_validator("summary_prompt_version")
+    @classmethod
+    def validate_summary_prompt_version(cls, version: str) -> str:
+        if version not in PROMPTS or "offer_summary" not in PROMPTS[version]:
+            raise ValueError("summary prompt version is unavailable")
+        return version
+
     def models(self) -> dict[Task, str | None]:
         structured: tuple[Task, ...] = (
             "requirement_extraction",
@@ -213,6 +227,7 @@ class Settings(BaseSettings):
                 "embeddings": self.openrouter_embeddings_model,
                 "vision": self.openrouter_vision_model,
                 **{task: self.openrouter_chat_model for task in structured},
+                "offer_summary": self.summary_model or self.openrouter_chat_model,
             }
         return {
             "risk_assessment": self.chat_model,
@@ -220,6 +235,7 @@ class Settings(BaseSettings):
             "embeddings": self.embeddings_model,
             "vision": self.vision_model,
             **{task: self.chat_model for task in structured},
+            "offer_summary": self.summary_model or self.chat_model,
         }
 
     def provider_connection(self) -> tuple[HttpUrl | None, SecretStr | None]:

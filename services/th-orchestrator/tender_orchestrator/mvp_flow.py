@@ -799,7 +799,7 @@ async def _download_artifacts(
             )
         )
         _verify_content(artifact, response.content)
-        artifacts[f"offer.{artifact.kind.lower()}"] = response.content
+        artifacts[artifact.display_name] = response.content
     return artifacts
 
 

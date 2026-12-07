@@ -24,6 +24,7 @@ from modelgw.schemas import (
     ModelEmbeddings,
     ModelRisk,
     ModelText,
+    OfferSummary,
     QuestionAnswerSuggestion,
     RiskAnswer,
     StructuredAnswer,
@@ -45,7 +46,14 @@ class ModelCall:
 
 class ModelReply(Contract):
     model_version: Identifier
-    output: ModelRisk | ModelText | ModelEmbeddings | StructuredAnswer | QuestionAnswerSuggestion
+    output: (
+        ModelRisk
+        | ModelText
+        | ModelEmbeddings
+        | StructuredAnswer
+        | QuestionAnswerSuggestion
+        | OfferSummary
+    )
 
 
 class ModelProvider(Protocol):
@@ -67,6 +75,7 @@ class Gateway:
         models: dict[Task, str | None],
         prompt_version: str,
         suggestion_prompt_version: str,
+        summary_prompt_version: str,
         confidence_floor: float,
         cache_namespace: str,
     ) -> None:
@@ -76,6 +85,7 @@ class Gateway:
         self._models = models
         self._prompt_version = prompt_version
         self._suggestion_prompt_version = suggestion_prompt_version
+        self._summary_prompt_version = summary_prompt_version
         self._confidence_floor = confidence_floor
         self._cache_namespace = cache_namespace
 
@@ -191,11 +201,15 @@ class Gateway:
     def _prompt_version_for(self, task: Task) -> str:
         if task == "question_answer":
             return self._suggestion_prompt_version
+        if task == "offer_summary":
+            return self._summary_prompt_version
         return self._prompt_version
 
     def _request_hash(self, call: ModelCall) -> str:
         if call.task == "question_answer":
             output_schema = QuestionAnswerSuggestion.model_json_schema()
+        elif call.task == "offer_summary":
+            output_schema = OfferSummary.model_json_schema()
         elif call.task in {"risk_assessment", "vision", "document_draft", "embeddings"}:
             output_schema = None
         else:
@@ -247,6 +261,8 @@ class Gateway:
                     output = StructuredAnswer.model_validate(raw)
                 case "question_answer":
                     output = QuestionAnswerSuggestion.model_validate(raw)
+                case "offer_summary":
+                    output = OfferSummary.model_validate(raw)
                 case _:
                     output = ModelText.model_validate(raw)
             self._validate_output(call, output)
@@ -268,7 +284,8 @@ class Gateway:
         | ModelText
         | ModelEmbeddings
         | StructuredAnswer
-        | QuestionAnswerSuggestion,
+        | QuestionAnswerSuggestion
+        | OfferSummary,
     ) -> None:
         try:
             match call.task, output:
@@ -296,6 +313,10 @@ class Gateway:
                     if all(source <= len(call.texts) for source in suggestion.source_ids):
                         suggestion.answer = redact_public_text(suggestion.answer)
                         return
+                case "offer_summary", OfferSummary() as summary:
+                    values = [summary.summary, *summary.conditions, *summary.next_steps]
+                    if not any("[REDACTED_" in value for value in values):
+                        return
                 case "embeddings", ModelEmbeddings() as embeddings:
                     if (
                         len(embeddings.vectors) == len(call.texts)
@@ -316,7 +337,12 @@ class Gateway:
     def _answer(
         self, call: ModelCall, context: PreparedContext, reply: ModelReply
     ) -> tuple[
-        RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer | QuestionAnswerSuggestion,
+        RiskAnswer
+        | TextAnswer
+        | EmbeddingAnswer
+        | StructuredAnswer
+        | QuestionAnswerSuggestion
+        | OfferSummary,
         float,
     ]:
         match call.task, reply.output:
@@ -329,6 +355,8 @@ class Gateway:
                     vectors=output.vectors, source_ids=list(range(1, len(call.texts) + 1))
                 ), 1.0
             case "question_answer", QuestionAnswerSuggestion() as output:
+                return output, output.confidence
+            case "offer_summary", OfferSummary() as output:
                 return output, output.confidence
             case ("vision" | "document_draft") as kind, ModelText() as output:
                 human_reason = (

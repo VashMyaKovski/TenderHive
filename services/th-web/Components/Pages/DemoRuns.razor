@@ -223,74 +223,86 @@
                         var openPosition = question.Status == "OPEN"
                             ? openQuestions.FindIndex(item => item.QuestionId == question.QuestionId) + 1
                             : 0;
-                        <fieldset @key="question.QuestionId">
-                            <legend>@(openPosition > 0 ? $"{openPosition} из {openQuestions.Count} · " : "")@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту") · @AgentLabel(question.Role ?? "")</legend>
-                            <p>@question.Question</p>
-                            <p class="muted">@question.Reason</p>
-                            @if (question.Evidence is { Count: > 0 } evidence)
-                            {
-                                <details><summary>Где возникла неопределённость</summary>
-                                    @foreach (var source in evidence) { @RenderResult(source) }
-                                </details>
-                            }
-                            @if (question.Answered)
-                            {
-                                <p class="badge ok">Ответ принят</p>
-                                <p>@question.Answer</p>
-                            }
-                            else if (question.Status is "SKIPPED")
-                            {
-                                <p class="badge warn">@(question.Status == "SKIPPED" ? "Пропущено для теста" : "Лимит уточнений исчерпан")</p>
-                                <p>@question.ClosureReason</p>
-                            }
-                            else if (CanAnswer(question))
-                            {
-                                <label for="@($"answer-{question.QuestionId}")">Ответ</label>
-                                <textarea id="@($"answer-{question.QuestionId}")" rows="2" maxlength="4000" @bind="questionAnswers[question.QuestionId]"></textarea>
-                                <div class="dashboard-actions">
-                                    <button class="secondary" type="button" @onclick="() => SuggestAnswerAsync(question)"
-                                            disabled="@(busy || active.IsRunning || suggestingQuestions.Contains(question.QuestionId))">
-                                        @(suggestingQuestions.Contains(question.QuestionId) ? "Готовим подсказку…" : "Предложить ответ")
-                                    </button>
-                                    <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@(busy || active.IsRunning)">Отправить ответ</button>
-                                </div>
-                                @if (suggestionErrors.TryGetValue(question.QuestionId, out var suggestionError))
+                        var closed = question.Answered || question.Status is "SKIPPED";
+                        <details class="question-card" @key="question.QuestionId" open="@(!closed)">
+                            <summary>
+                                <span class="question-legend">@(openPosition > 0 ? $"{openPosition} из {openQuestions.Count} · " : "")@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту") · @AgentLabel(question.Role ?? "")</span>
+                                <span class="question-title">@QuestionPreview(question.Question)</span>
+                                @if (question.Answered)
                                 {
-                                    <p class="error" role="alert">@suggestionError</p>
+                                    <span class="badge ok">Ответ принят</span>
                                 }
-                                @if (questionSuggestions.TryGetValue(question.QuestionId, out var suggestion))
+                                else if (question.Status is "SKIPPED")
                                 {
-                                    <div class="question-suggestion">
-                                        <p class="muted">
-                                            <span class="badge info">@SuggestionOriginLabel(suggestion.Origin)</span>
-                                            Уверенность: @ConfidenceLabel(suggestion.Confidence)
-                                            @if (suggestion.SourceIds is { Count: > 0 } sourceIds)
-                                            {
-                                                <span> · Источники № @string.Join(", ", sourceIds)</span>
-                                            }
-                                        </p>
-                                        @if (!suggestion.Available)
-                                        {
-                                            <p class="badge warn">Недостаточно подтверждённых данных</p>
-                                        }
-                                        @if (suggestion.Missing is { Count: > 0 } missing)
-                                        {
-                                            <p class="muted">Не хватает: @string.Join("; ", missing)</p>
-                                        }
-                                        @if (suggestion.Available)
-                                        {
-                                            <p class="muted hint">Черновик подставлен в поле ответа. Проверьте его и отправьте вручную.</p>
-                                        }
+                                    <span class="badge warn">Пропущено для теста</span>
+                                }
+                            </summary>
+                            <div class="question-body">
+                                <p>@question.Question</p>
+                                <p class="muted">@question.Reason</p>
+                                @if (question.Evidence is { Count: > 0 } evidence)
+                                {
+                                    <details><summary>Где возникла неопределённость</summary>
+                                        @foreach (var source in evidence) { @RenderResult(source) }
+                                    </details>
+                                }
+                                @if (question.Answered)
+                                {
+                                    <p class="question-answer">@question.Answer</p>
+                                }
+                                else if (question.Status is "SKIPPED")
+                                {
+                                    <p>@question.ClosureReason</p>
+                                }
+                                else if (CanAnswer(question))
+                                {
+                                    <label for="@($"answer-{question.QuestionId}")">Ответ</label>
+                                    <textarea id="@($"answer-{question.QuestionId}")" rows="2" maxlength="4000" @bind="questionAnswers[question.QuestionId]"></textarea>
+                                    <div class="dashboard-actions">
+                                        <button class="secondary" type="button" @onclick="() => SuggestAnswerAsync(question)"
+                                                disabled="@(busy || active.IsRunning || suggestingQuestions.Contains(question.QuestionId))">
+                                            @(suggestingQuestions.Contains(question.QuestionId) ? "Готовим подсказку…" : "Предложить ответ")
+                                        </button>
+                                        <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@(busy || active.IsRunning)">Отправить ответ</button>
                                     </div>
+                                    @if (suggestionErrors.TryGetValue(question.QuestionId, out var suggestionError))
+                                    {
+                                        <p class="error" role="alert">@suggestionError</p>
+                                    }
+                                    @if (questionSuggestions.TryGetValue(question.QuestionId, out var suggestion))
+                                    {
+                                        <div class="question-suggestion">
+                                            <p class="muted">
+                                                <span class="badge info">@SuggestionOriginLabel(suggestion.Origin)</span>
+                                                Уверенность: @ConfidenceLabel(suggestion.Confidence)
+                                                @if (suggestion.SourceIds is { Count: > 0 } sourceIds)
+                                                {
+                                                    <span> · Источники № @string.Join(", ", sourceIds)</span>
+                                                }
+                                            </p>
+                                            @if (!suggestion.Available)
+                                            {
+                                                <p class="badge warn">Недостаточно подтверждённых данных</p>
+                                            }
+                                            @if (suggestion.Missing is { Count: > 0 } missing)
+                                            {
+                                                <p class="muted">Не хватает: @string.Join("; ", missing)</p>
+                                            }
+                                            @if (suggestion.Available)
+                                            {
+                                                <p class="muted hint">Черновик подставлен в поле ответа. Проверьте его и отправьте вручную.</p>
+                                            }
+                                        </div>
+                                    }
                                 }
-                            }
-                            else { <p class="muted">Ответ ожидается от назначенной роли.</p> }
-                            @if (!question.Answered && question.Status == "OPEN" && active.CanSkipQuestions && active.CanReviewExtraction)
-                            {
-                                <button class="secondary" type="button" @onclick="() => SkipQuestionAsync(question)" disabled="@(busy || active.IsRunning)">Пропустить для теста</button>
-                                <p class="muted">Пропуск не подтверждает данные. Итог останется неполным.</p>
-                            }
-                        </fieldset>
+                                else { <p class="muted">Ответ ожидается от назначенной роли.</p> }
+                                @if (!question.Answered && question.Status == "OPEN" && active.CanSkipQuestions && active.CanReviewExtraction)
+                                {
+                                    <button class="secondary" type="button" @onclick="() => SkipQuestionAsync(question)" disabled="@(busy || active.IsRunning)">Пропустить для теста</button>
+                                    <p class="muted">Пропуск не подтверждает данные. Итог останется неполным.</p>
+                                }
+                            </div>
+                        </details>
                     }
                     @if (deferredQuestions.Count > 0)
                     {
@@ -315,32 +327,37 @@
             @if (active.Roles is { Count: > 0 } roles)
             {
                 <section class="card dashboard-panel" aria-labelledby="roles-heading">
-                    <h2 id="roles-heading">Семь ролей</h2>
-                    <ul class="run-list">
-                        @foreach (var role in RoleCards(active))
-                        {
-                            <li @key="role.Role">
-                                <strong>@AgentLabel(role.Role)</strong>
-                                <span class="@StatusClass(role.Status == "DONE" ? "DONE" : role.Status == "FAILED" ? "ERROR" : role.Status == "NEEDS_REVIEW" ? "WAITING_HUMAN" : "PROCESSING")">@MessageLabel(role.Status)</span>
-                                @if (role.Model is not null)
-                                {
-                                    <span class="muted mono">@role.Model · @role.PromptVersion</span>
-                                }
-                                @if (role.Error is not null)
-                                {
-                                    <p class="error">@RoleError(role.Error)</p>
-                                    <button class="secondary" type="button" @onclick="() => RetryRoleAsync(role.Role)" disabled="@(busy || active.IsRunning)">Повторить этап</button>
-                                }
-                                <div class="agent-result">@RenderResult(role.Result)</div>
-                                @if (role.Evidence.Count > 0)
-                                {
-                                    <details><summary>Источники и подтверждения</summary>
-                                        @foreach (var source in role.Evidence) { @RenderResult(source) }
-                                    </details>
-                                }
-                            </li>
-                        }
-                    </ul>
+                    <details class="log-section">
+                        <summary>
+                            <h2 id="roles-heading">Логи</h2>
+                            <span class="muted">@RoleLogSummary(active)</span>
+                        </summary>
+                        <ul class="run-list">
+                            @foreach (var role in RoleCards(active))
+                            {
+                                <li @key="role.Role">
+                                    <strong>@AgentLabel(role.Role)</strong>
+                                    <span class="@StatusClass(role.Status == "DONE" ? "DONE" : role.Status == "FAILED" ? "ERROR" : role.Status == "NEEDS_REVIEW" ? "WAITING_HUMAN" : "PROCESSING")">@MessageLabel(role.Status)</span>
+                                    @if (role.Model is not null)
+                                    {
+                                        <span class="muted mono">@role.Model · @role.PromptVersion</span>
+                                    }
+                                    @if (role.Error is not null)
+                                    {
+                                        <p class="error">@RoleError(role.Error)</p>
+                                        <button class="secondary" type="button" @onclick="() => RetryRoleAsync(role.Role)" disabled="@(busy || active.IsRunning)">Повторить этап</button>
+                                    }
+                                    <div class="agent-result">@RenderResult(role.Result)</div>
+                                    @if (role.Evidence.Count > 0)
+                                    {
+                                        <details><summary>Источники и подтверждения</summary>
+                                            @foreach (var source in role.Evidence) { @RenderResult(source) }
+                                        </details>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    </details>
                 </section>
             }
 
@@ -553,34 +570,42 @@
                 </div>
 
                 <section class="card dashboard-panel" aria-labelledby="timeline-heading">
-                    <h2 id="timeline-heading">Работа агентов</h2>
-                    @if (active.Messages.Count == 0)
-                    {
-                        <p class="muted">Записи появятся после начала обработки.</p>
-                    }
-                    else
-                    {
-                        <ol class="demo-timeline">
-                            @foreach (var message in active.Messages)
+                    <details class="log-section">
+                        <summary>
+                            <h2 id="timeline-heading">Работа агентов</h2>
+                            @if (active.Messages.Count > 0)
                             {
-                                <li @key="message.Id">
-                                    <div class="message-heading">
-                                        <strong>@AgentLabel(message.Agent) → @AgentLabel(message.To)</strong>
-                                        <time class="muted" datetime="@message.At.ToString("O")">@message.At.ToLocalTime().ToString("HH:mm:ss")</time>
-                                    </div>
-                                    <span class="badge">@MessageLabel(message.Status)</span>
-                                    <p>@AgentLabel(message.Text)</p>
-                                    @if (message.Details is { ValueKind: not System.Text.Json.JsonValueKind.Null and not System.Text.Json.JsonValueKind.Undefined } details)
-                                    {
-                                        <details>
-                                            <summary>Данные обмена</summary>
-                                            <pre>@PrettyJson(details)</pre>
-                                        </details>
-                                    }
-                                </li>
+                                <span class="muted">Сообщений: @active.Messages.Count</span>
                             }
-                        </ol>
-                    }
+                        </summary>
+                        @if (active.Messages.Count == 0)
+                        {
+                            <p class="muted">Записи появятся после начала обработки.</p>
+                        }
+                        else
+                        {
+                            <ol class="demo-timeline">
+                                @foreach (var message in active.Messages)
+                                {
+                                    <li @key="message.Id">
+                                        <div class="message-heading">
+                                            <strong>@AgentLabel(message.Agent) → @AgentLabel(message.To)</strong>
+                                            <time class="muted" datetime="@message.At.ToString("O")">@message.At.ToLocalTime().ToString("HH:mm:ss")</time>
+                                        </div>
+                                        <span class="badge">@MessageLabel(message.Status)</span>
+                                        <p>@AgentLabel(message.Text)</p>
+                                        @if (message.Details is { ValueKind: not System.Text.Json.JsonValueKind.Null and not System.Text.Json.JsonValueKind.Undefined } details)
+                                        {
+                                            <details>
+                                                <summary>Данные обмена</summary>
+                                                <pre>@PrettyJson(details)</pre>
+                                            </details>
+                                        }
+                                    </li>
+                                }
+                            </ol>
+                        }
+                    </details>
                 </section>
             </div>
         }

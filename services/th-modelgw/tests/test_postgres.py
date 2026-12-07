@@ -44,6 +44,7 @@ async def _verify_journal(dsn: str) -> None:
     await journal.ready("v1")
     await journal.ready("v3")
     await journal.ready("v4")
+    await journal.ready("v5")
 
     job_id, trace_id = uuid4(), uuid4()
     invocation = Invocation(

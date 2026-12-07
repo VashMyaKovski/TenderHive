@@ -15,6 +15,13 @@ public sealed class DemoRunsTests
     private static readonly UserContext Stranger = new("other-specialist", AppRole.TenderSpecialist);
 
     [Fact]
+    public void Summary_pdf_is_an_allowed_artifact_name()
+    {
+        Assert.Equal("application/pdf", DemoWorkbenchClient.ArtifactContentType("offer-summary.pdf"));
+        Assert.Null(DemoWorkbenchClient.ArtifactContentType("other.pdf"));
+    }
+
+    [Fact]
     public void Python_decimal_strings_deserialize_into_a_demo_run()
     {
         const string payload = """
