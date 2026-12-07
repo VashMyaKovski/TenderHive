@@ -8,9 +8,17 @@ namespace TenderHive.Gateway.Services;
 /// </summary>
 public static class JsonContract
 {
-    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    public static readonly JsonSerializerOptions Options = CreateOptions();
+
+    private static JsonSerializerOptions CreateOptions()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        PropertyNameCaseInsensitive = true
-    };
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+            PropertyNameCaseInsensitive = true
+        };
+        options.Converters.Add(new FlexibleDecimalConverter());
+        options.Converters.Add(new FlexibleInt32Converter());
+        return options;
+    }
 }

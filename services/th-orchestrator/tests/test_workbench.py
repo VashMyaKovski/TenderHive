@@ -4,6 +4,7 @@ from decimal import Decimal
 from hashlib import sha256
 from json import loads
 from threading import Event
+from typing import cast
 from uuid import UUID, uuid4, uuid5
 
 import httpx
@@ -13,14 +14,16 @@ from pytest import MonkeyPatch, raises
 
 from contracts.agent_task import AgentResult, AgentRole
 from contracts.models import HumanDecision, Job, SolverResult
-from tender_orchestrator import mvp_flow, workbench, workbench_flow
+from tender_orchestrator import mvp_flow, question_suggestions, workbench, workbench_flow
 from tender_orchestrator.demo_flow import _pdf
 from tender_orchestrator.models import JobView, ReviewCard, SupplyConfirmation
+from tender_orchestrator.question_suggestions import Suggestion, SuggestionUnavailable
 from tender_orchestrator.workbench_flow import Run, WorkbenchSettings
 from tender_orchestrator.workbench_inputs import (
     DecisionInput,
     RunInput,
     has_readable_text,
+    load_csv_uploads,
     load_uploads,
     normalization_record,
 )
@@ -63,7 +66,8 @@ def _settings() -> WorkbenchSettings:
             "web_url": "http://th-workbench:8000",
             "web_port": 8000,
             "web_max_runs": 3,
-            "web_max_question_rounds": 2,
+            "web_model_gw_url": "http://th-modelgw:8000",
+            "web_model_gw_timeout_seconds": 15,
             "web_allow_test_question_skip": False,
             "web_margin_threshold_percent": "10",
             "web_penalty_threshold_percent": "0.1",
@@ -321,6 +325,113 @@ def test_mvp_never_substitutes_one_for_unknown_quantity() -> None:
     assert mvp_flow._required_quantity(run, result) is None
     result.result["items"] = [{"kind": "resource", "value": "2", "unit": "pcs"}]
     assert mvp_flow._required_quantity(run, result) == Decimal(2)
+    result.result["items"] = [
+        {"kind": "quantity_requirement", "value": "2", "unit": "кондиционеров + монтаж"}
+    ]
+    assert mvp_flow._required_quantity(run, result) == Decimal(2)
+    result.result["items"] = [
+        {"kind": "quantity_requirement", "value": "два кондиционера, монтаж", "unit": None}
+    ]
+    assert mvp_flow._required_quantity(run, result) == Decimal(2)
+
+
+async def test_document_role_without_artifacts_does_not_crash_the_run(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    run = _run(_shortage_input())
+    view = _view(run)
+    run.questions.append(
+        {
+            "question_id": str(uuid4()),
+            "role": "document",
+            "roles": ["document"],
+            "audience": "SPECIALIST",
+            "question": "Уточните даты поставки.",
+            "status": "ANSWERED",
+            "answer": "Даты подтверждены.",
+        }
+    )
+    result = SolverResult.model_validate(
+        {
+            "job_id": run.id,
+            "kb_version": view.job.kb_version,
+            "status": "READY",
+            "requirements": [],
+            "compliance": [],
+            "resources": [],
+            "estimate": {},
+            "risks": [],
+            "recommendation": {"value": "PARTICIPATE", "conditions": []},
+            "plan": {},
+            "explanation": {"steps": [], "rule_trace": [], "source_refs": []},
+            "artifacts": [],
+            "stop_reasons": [],
+        }
+    )
+
+    calls: list[dict[str, object]] = []
+    content = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"
+    checksum = sha256(content).hexdigest()
+
+    async def ask(
+        _http: httpx.AsyncClient,
+        _settings: WorkbenchSettings,
+        _view: JobView,
+        role: AgentRole,
+        payload: dict[str, object],
+    ) -> AgentResult:
+        calls.append(payload)
+        if "evidence" in payload:
+            return AgentResult(
+                task_id=uuid4(),
+                job_id=run.id,
+                agent_role=role,
+                status="NEEDS_REVIEW",
+                result={
+                    "questions": [{"question": "Уточните даты поставки.", "reason": "Нет даты"}],
+                    "narrative": "Предварительный отчёт.",
+                },
+                evidence=[],
+                model_calls=[],
+                trace_id=uuid4(),
+            )
+        solver = cast(dict[str, object], payload["solver_result"])
+        assert solver["status"] == "READY"
+        assert solver["preliminary"] is True
+        assert payload["narrative"]
+        return AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role=role,
+            status="DONE",
+            result={
+                "artifacts": [
+                    {
+                        "artifact_id": str(uuid4()),
+                        "kind": "PDF",
+                        "file_path": f"/api/v1/artifacts/{run.id}/{uuid4()}/pdf",
+                        "version": "proposal-v1",
+                        "kb_version": view.job.kb_version,
+                        "checksum": checksum,
+                    }
+                ]
+            },
+            evidence=[],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+
+    def reply(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=content)
+
+    monkeypatch.setattr(mvp_flow, "agent", ask)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        artifacts, raw = await mvp_flow._documents(http, _settings(), run, view, result)
+
+    assert len(calls) == 2
+    assert artifacts == {"offer.pdf": content}
+    assert len(raw) == 1
+    assert run.role_results["document"].status == "DONE"
 
 
 def test_answered_question_does_not_reopen_on_repeated_model_output() -> None:
@@ -346,12 +457,13 @@ def test_answered_question_does_not_reopen_on_repeated_model_output() -> None:
         model_calls=[],
         trace_id=uuid4(),
     )
-    mvp_flow._questions(result, run, prefix="legal", round_limit=2)
+    mvp_flow._questions(result, run, prefix="legal")
     assert run.questions == [question]
 
 
-def test_rephrased_questions_stop_after_configured_round_limit() -> None:
+def test_rephrased_questions_in_later_rounds_stay_open() -> None:
     run = _run(_shortage_input())
+    observed: list[tuple[int, str]] = []
     for index in range(4):
         result = AgentResult(
             task_id=uuid4(),
@@ -372,16 +484,13 @@ def test_rephrased_questions_stop_after_configured_round_limit() -> None:
             model_calls=[],
             trace_id=uuid4(),
         )
-        mvp_flow._questions(result, run, prefix="legal", round_limit=2)
+        mvp_flow._questions(result, run, prefix="legal")
         question = run.questions[-1]
-        if index < 2:
-            assert question["status"] == "OPEN"
-            question["status"] = "ANSWERED"
-            question["answer"] = "Подтверждено"
-        else:
-            assert question["status"] == "DEFERRED"
-    assert not mvp_flow._blocked(run, ("legal",))
-    assert run.phase == "incomplete"
+        observed.append((cast(int, question["round"]), cast(str, question["status"])))
+        question["status"] = "ANSWERED"
+        question["answer"] = "Подтверждено"
+
+    assert observed == [(1, "OPEN"), (2, "OPEN"), (3, "OPEN"), (4, "OPEN")]
 
 
 def test_skipped_system_question_is_not_recreated_and_price_is_not_invented() -> None:
@@ -820,3 +929,515 @@ async def test_corrected_solve_keeps_original_inputs_and_forwards_persisted_conf
     async with httpx.AsyncClient(transport=httpx.MockTransport(solve)) as http:
         updated = await workbench_flow._solve(http, _settings(), run, view)
     assert updated.solver_result == result
+
+
+def _mvp_payload() -> dict[str, object]:
+    return {**_shortage_input().model_dump(mode="json"), "no_own_stock": True}
+
+
+def _question_result(
+    run: Run,
+    role: AgentRole,
+    questions: list[dict[str, JsonValue]],
+    evidence: list[dict[str, JsonValue]] | None = None,
+) -> AgentResult:
+    return AgentResult(
+        task_id=uuid4(),
+        job_id=run.id,
+        agent_role=role,
+        status="NEEDS_REVIEW",
+        result={"questions": cast(JsonValue, questions)},
+        evidence=evidence or [],
+        model_calls=[],
+        trace_id=uuid4(),
+    )
+
+
+async def test_model_evidence_never_exceeds_the_contract(monkeypatch: MonkeyPatch) -> None:
+    run = _run(_shortage_input())
+    view = _view(run)
+    captured: dict[str, object] = {}
+
+    async def ask(
+        http: httpx.AsyncClient,
+        settings: WorkbenchSettings,
+        view: JobView,
+        role: AgentRole,
+        payload: dict[str, object],
+    ) -> AgentResult:
+        captured["evidence"] = payload["evidence"]
+        return AgentResult(
+            task_id=uuid4(),
+            job_id=run.id,
+            agent_role=role,
+            status="DONE",
+            result={},
+            evidence=[],
+            model_calls=[],
+            trace_id=uuid4(),
+        )
+
+    monkeypatch.setattr(mvp_flow, "agent", ask)
+    evidence = [
+        {"source_id": index, "text": f"Fragment {index}", "category": "tender"}
+        for index in range(1, 62)
+    ]
+    async with httpx.AsyncClient() as http:
+        await mvp_flow._call(http, _settings(), run, view, "extraction", {"evidence": evidence})
+
+    assert len(cast(list[object], captured["evidence"])) == 24
+
+
+def test_all_questions_stay_open_without_a_limit() -> None:
+    run = _run(_shortage_input())
+    result = _question_result(
+        run,
+        "extraction",
+        [
+            {
+                "audience": "SPECIALIST",
+                "question": f"Уточните условие {index}",
+                "reason": "Нужен источник",
+                "source_ids": [1.0],
+            }
+            for index in range(6)
+        ],
+        [{"source_id": 1.0, "source": {"text": "Условие"}}],
+    )
+
+    mvp_flow._questions(result, run, prefix="extraction")
+
+    assert len(run.questions) == 6
+    assert [item["status"] for item in run.questions] == ["OPEN"] * 6
+    assert not any(item["status"] == "DEFERRED" for item in run.questions)
+
+
+def test_same_question_from_two_roles_merges_and_keeps_sources() -> None:
+    run = _run(_shortage_input())
+    text = "Уточните количество кондиционеров."
+    for role, source_id in (("extraction", 1.0), ("legal", 2.0)):
+        result = _question_result(
+            run,
+            cast(AgentRole, role),
+            [
+                {
+                    "audience": "SPECIALIST",
+                    "question": text,
+                    "reason": "Количество расходится в документах",
+                    "source_ids": [source_id],
+                }
+            ],
+            [{"source_id": source_id, "source": {"text": f"Фрагмент {source_id}"}}],
+        )
+        mvp_flow._questions(result, run, prefix=role)
+
+    question = next(iter(run.questions))
+    assert len(run.questions) == 1
+    assert set(cast(list[str], question["roles"])) == {"extraction", "legal"}
+    assert set(cast(list[int], question["sources"])) == {1, 2}
+    evidence = cast(list[dict[str, JsonValue]], question["evidence"])
+    assert {cast(int, item["source_id"]) for item in evidence} == {1, 2}
+
+
+def test_deferred_questions_do_not_block_a_stage() -> None:
+    run = _run(_shortage_input())
+    run.questions.append(
+        {
+            "question_id": str(uuid4()),
+            "role": "legal",
+            "roles": ["legal"],
+            "audience": "LAWYER",
+            "question": "Уточните условие",
+            "reason": "Неясно",
+            "status": "DEFERRED",
+        }
+    )
+
+    assert not mvp_flow._blocked(run, ("legal",))
+    assert run.phase == "incomplete"
+
+
+def test_answering_a_merged_question_restarts_every_role(monkeypatch: MonkeyPatch) -> None:
+    ready = Event()
+    rerun = Event()
+    calls = [0]
+    observed: dict[str, set[str]] = {}
+    question_id = str(uuid4())
+
+    async def prepare(_: object, __: object, run: Run) -> None:
+        calls[0] += 1
+        if calls[0] == 1:
+            run.questions = [
+                {
+                    "question_id": question_id,
+                    "role": "extraction",
+                    "roles": ["extraction", "legal"],
+                    "audience": "SPECIALIST",
+                    "question": "Уточните количество.",
+                    "reason": "Нужен источник",
+                    "sources": [1],
+                    "status": "OPEN",
+                }
+            ]
+            run.role_results = {
+                role: _extraction(run, _view(run)).model_copy(update={"agent_role": role})
+                for role in (
+                    "extraction",
+                    "legal",
+                    "supply",
+                    "resource",
+                    "estimate",
+                    "risk",
+                    "document",
+                )
+            }
+            ready.set()
+        else:
+            observed["roles"] = set(run.role_results)
+            rerun.set()
+
+    monkeypatch.setattr(workbench, "run_mvp", prepare)
+    with TestClient(workbench.create_app(_settings()), base_url="http://localhost:8787") as client:
+        created = client.post("/api/workbench/runs", json=_mvp_payload())
+        assert created.status_code == 202
+        assert ready.wait(2)
+        run_id = created.json()["id"]
+        response = client.post(
+            f"/api/workbench/runs/{run_id}/questions/answer",
+            json={"question_id": question_id, "answer": "Подтверждено"},
+        )
+        assert response.status_code == 202
+        assert rerun.wait(2)
+
+    assert observed["roles"] == set()
+
+
+def _run_with_stock() -> Run:
+    incoming = _incoming("source.txt", b"Published tender terms.")
+    csv = (
+        "product,unit,quantity,unit_cost_byn,characteristics\n"
+        "Кондиционер,шт,10,4.50,тестовый остаток\n"
+    )
+    payload = {
+        **incoming,
+        "own_stock_csv": {
+            "name": "own-stock.csv",
+            "content_type": "text/csv",
+            "content_base64": b64encode(csv.encode()).decode("ascii"),
+        },
+    }
+    inputs = RunInput.model_validate(payload)
+    run_id = uuid4()
+    origin = "http://th-workbench:8000"
+    offers, stock = load_csv_uploads(run_id, inputs, origin)
+    return workbench_flow.new_run(
+        run_id,
+        inputs,
+        load_uploads(run_id, inputs, origin),
+        normalization_record(run_id, inputs, origin),
+        offers,
+        stock,
+    )
+
+
+def test_rule_suggestions_cover_quantity_unit_delivery_validity_and_shortage() -> None:
+    run = _run(_shortage_input())
+    quantity = question_suggestions.rule_suggestion(
+        run, {"question": "Уточните количество товара.", "sources": [1]}
+    )
+    validity = question_suggestions.rule_suggestion(
+        run, {"question": "Уточните срок действия предложения.", "sources": [1]}
+    )
+    delivery = question_suggestions.rule_suggestion(
+        run, {"question": "Уточните дату поставки.", "sources": [1]}
+    )
+    shortage = question_suggestions.rule_suggestion(
+        run, {"question": "Не хватает товара. Подтвердите закупку.", "sources": [1]}
+    )
+
+    assert quantity is not None and quantity.answer == "10"
+    assert quantity.missing == ["единица измерения"]
+    assert validity is not None and validity.answer == "65 рабочих дней"
+    assert delivery is not None and delivery.answer == "2026-12-10"
+    assert shortage is not None and shortage.answer.startswith("Не хватает 4")
+
+    stocked = _run_with_stock()
+    unit = question_suggestions.rule_suggestion(
+        stocked, {"question": "Уточните единицу измерения.", "sources": [1]}
+    )
+    quantity_with_unit = question_suggestions.rule_suggestion(
+        stocked, {"question": "Уточните количество товара.", "sources": [1]}
+    )
+    assert unit is not None and unit.answer == "шт"
+    assert quantity_with_unit is not None and quantity_with_unit.answer == "10 шт"
+    assert quantity_with_unit.missing == []
+    assert (
+        question_suggestions.rule_suggestion(
+            run,
+            {"question": "Уточнить, является ли встречная поставка маслосемян условием оплаты."},
+        )
+        is None
+    )
+    assert (
+        question_suggestions.rule_suggestion(
+            run, {"question": "Уточните количество мест в кабине."}
+        )
+        is None
+    )
+
+
+async def test_model_suggestion_maps_numbered_sources_and_missing_data() -> None:
+    run = _run(_shortage_input())
+    question: dict[str, JsonValue] = {
+        "question_id": str(uuid4()),
+        "role": "legal",
+        "audience": "LAWYER",
+        "question": "Подтвердите наличие дилерского договора.",
+        "reason": "Требуется подтверждающий документ.",
+        "sources": [3],
+        "evidence": [
+            {
+                "source_id": 3,
+                "source": {"text": "Обязательное условие: дилерский договор."},
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = loads(request.content)
+        assert payload["task"] == "question_answer"
+        assert payload["prompt_version"] == "v4"
+        assert str(request.headers["X-Trace-Id"]) == payload["trace_id"]
+        return httpx.Response(
+            200,
+            json={
+                "answer": {
+                    "kind": "question_answer",
+                    "answer": "Требуется дилерский договор.",
+                    "confidence": 0.8,
+                    "source_ids": [2],
+                    "missing": [],
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        suggestion = await question_suggestions.model_suggestion(_settings(), run, question, http)
+
+    assert suggestion.available
+    assert suggestion.origin == "MODEL"
+    assert suggestion.source_ids == [3]
+    assert suggestion.answer == "Требуется дилерский договор."
+
+
+async def test_model_suggestion_rejects_an_unknown_source() -> None:
+    run = _run(_shortage_input())
+    question: dict[str, JsonValue] = {
+        "question_id": str(uuid4()),
+        "question": "Подтвердите документ.",
+        "sources": [1],
+    }
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "answer": {
+                    "kind": "question_answer",
+                    "answer": "Ответ",
+                    "confidence": 0.8,
+                    "source_ids": [9],
+                    "missing": [],
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with raises(SuggestionUnavailable):
+            await question_suggestions.model_suggestion(_settings(), run, question, http)
+
+
+def _seeded_client(monkeypatch: MonkeyPatch, questions: list[dict[str, JsonValue]]):
+    ready = Event()
+
+    async def prepare(_: object, __: object, run: Run) -> None:
+        if not run.questions:
+            run.questions = questions
+            ready.set()
+
+    monkeypatch.setattr(workbench, "run_mvp", prepare)
+    client = TestClient(workbench.create_app(_settings()), base_url="http://localhost:8787")
+    return client, ready
+
+
+def test_suggestion_endpoint_returns_a_draft_without_closing_the_question(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    question_id = str(uuid4())
+    questions: list[dict[str, JsonValue]] = [
+        {
+            "question_id": question_id,
+            "role": "extraction",
+            "roles": ["extraction"],
+            "audience": "SPECIALIST",
+            "question": "Уточните количество товара.",
+            "reason": "Нужен источник",
+            "sources": [1],
+            "status": "OPEN",
+        }
+    ]
+    client, ready = _seeded_client(monkeypatch, questions)
+    with client:
+        created = client.post("/api/workbench/runs", json=_mvp_payload())
+        assert ready.wait(2)
+        run_id = created.json()["id"]
+        url = f"/api/workbench/runs/{run_id}/questions/{question_id}/suggest"
+        assert client.post(url, json={"actor_role": "LAWYER"}).status_code == 403
+        response = client.post(url, json={"actor_role": "SPECIALIST"})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["available"] is True and body["origin"] == "RULE"
+        state = client.get(f"/api/workbench/runs/{run_id}").json()
+        question = state["questions"][0]
+        assert question["status"] == "OPEN" and question.get("answer") is None
+        assert question["suggestion"]["answer"] == "10"
+
+
+def test_suggestion_endpoint_rejects_a_closed_question(monkeypatch: MonkeyPatch) -> None:
+    question_id = str(uuid4())
+    questions: list[dict[str, JsonValue]] = [
+        {
+            "question_id": question_id,
+            "role": "extraction",
+            "roles": ["extraction"],
+            "audience": "SPECIALIST",
+            "question": "Уточните количество товара.",
+            "reason": "Нужен источник",
+            "sources": [1],
+            "status": "DEFERRED",
+        }
+    ]
+    client, ready = _seeded_client(monkeypatch, questions)
+    with client:
+        created = client.post("/api/workbench/runs", json=_mvp_payload())
+        assert ready.wait(2)
+        run_id = created.json()["id"]
+        response = client.post(
+            f"/api/workbench/runs/{run_id}/questions/{question_id}/suggest",
+            json={"actor_role": "SPECIALIST"},
+        )
+        assert response.status_code == 409
+
+
+def test_suggestion_endpoint_reports_model_unavailability(monkeypatch: MonkeyPatch) -> None:
+    question_id = str(uuid4())
+    questions: list[dict[str, JsonValue]] = [
+        {
+            "question_id": question_id,
+            "role": "legal",
+            "roles": ["legal"],
+            "audience": "LAWYER",
+            "question": "Подтвердите наличие дилерского договора.",
+            "reason": "Нужен документ",
+            "sources": [1],
+            "status": "OPEN",
+        }
+    ]
+
+    async def unavailable(*_: object) -> Suggestion:
+        raise SuggestionUnavailable
+
+    monkeypatch.setattr(workbench, "model_suggestion", unavailable)
+    client, ready = _seeded_client(monkeypatch, questions)
+    with client:
+        created = client.post("/api/workbench/runs", json=_mvp_payload())
+        assert ready.wait(2)
+        run_id = created.json()["id"]
+        response = client.post(
+            f"/api/workbench/runs/{run_id}/questions/{question_id}/suggest",
+            json={"actor_role": "LAWYER"},
+        )
+        assert response.status_code == 503
+        assert "Подсказка недоступна" in response.json()["detail"]
+
+
+def test_suggestion_is_cached_and_model_is_not_called_twice(monkeypatch: MonkeyPatch) -> None:
+    question_id = str(uuid4())
+    questions: list[dict[str, JsonValue]] = [
+        {
+            "question_id": question_id,
+            "role": "legal",
+            "roles": ["legal"],
+            "audience": "LAWYER",
+            "question": "Подтвердите наличие дилерского договора.",
+            "reason": "Нужен документ",
+            "sources": [1],
+            "status": "OPEN",
+        }
+    ]
+    calls: list[int] = []
+
+    async def suggestion(*_: object) -> Suggestion:
+        calls.append(1)
+        return Suggestion(
+            available=True,
+            answer="Требуется дилерский договор.",
+            origin="MODEL",
+            confidence=0.8,
+        )
+
+    monkeypatch.setattr(workbench, "model_suggestion", suggestion)
+    client, ready = _seeded_client(monkeypatch, questions)
+    with client:
+        created = client.post("/api/workbench/runs", json=_mvp_payload())
+        assert ready.wait(2)
+        run_id = created.json()["id"]
+        url = f"/api/workbench/runs/{run_id}/questions/{question_id}/suggest"
+        first = client.post(url, json={"actor_role": "LAWYER"})
+        second = client.post(url, json={"actor_role": "LAWYER"})
+        assert first.status_code == second.status_code == 200
+        assert first.json() == second.json()
+        assert calls == [1]
+
+
+def test_disabled_model_gateway_keeps_manual_answers_available(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    question_id = str(uuid4())
+    questions: list[dict[str, JsonValue]] = [
+        {
+            "question_id": question_id,
+            "role": "legal",
+            "roles": ["legal"],
+            "audience": "LAWYER",
+            "question": "Подтвердите наличие дилерского договора.",
+            "reason": "Нужен документ",
+            "sources": [1],
+            "status": "OPEN",
+        }
+    ]
+    ready = Event()
+
+    async def prepare(_: object, __: object, run: Run) -> None:
+        if not run.questions:
+            run.questions = questions
+            ready.set()
+
+    monkeypatch.setattr(workbench, "run_mvp", prepare)
+    settings = _settings().model_copy(
+        update={"web_model_gw_url": None, "web_model_gw_timeout_seconds": None}
+    )
+    with TestClient(workbench.create_app(settings), base_url="http://localhost:8787") as client:
+        created = client.post("/api/workbench/runs", json=_mvp_payload())
+        assert ready.wait(2)
+        run_id = created.json()["id"]
+        suggest = client.post(
+            f"/api/workbench/runs/{run_id}/questions/{question_id}/suggest",
+            json={"actor_role": "LAWYER"},
+        )
+        answer = client.post(
+            f"/api/workbench/runs/{run_id}/questions/answer",
+            json={"question_id": question_id, "answer": "Договор приложен."},
+        )
+        assert suggest.status_code == 503
+        assert answer.status_code == 202

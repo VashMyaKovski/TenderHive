@@ -25,6 +25,8 @@ services:
         condition: service_healthy
       th-kb:
         condition: service_healthy
+      th-modelgw:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
       interval: 5s

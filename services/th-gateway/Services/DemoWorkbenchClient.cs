@@ -56,6 +56,27 @@ public sealed class DemoWorkbenchClient(HttpClient http)
         return await ReadRunAsync(response, ct, id);
     }
 
+    public async Task<DemoQuestionSuggestionDto> SuggestQuestionAsync(
+        Guid id, Guid questionId, string actorRole, CancellationToken ct)
+    {
+        using var response = await SendAsync(
+            HttpMethod.Post,
+            $"api/workbench/runs/{id:D}/questions/{questionId:D}/suggest",
+            new DemoSuggestInput(actorRole),
+            ct);
+        EnsureSuccess(response);
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<DemoQuestionSuggestionDto>(
+                JsonContract.Options, ct)
+                ?? throw new ApiException(502, "Сервис анализа вернул некорректный ответ.");
+        }
+        catch (JsonException)
+        {
+            throw new ApiException(502, "Сервис анализа вернул некорректный ответ.");
+        }
+    }
+
     public async Task<DemoRunDto> RetryRoleAsync(Guid id, DemoRetryInput input, CancellationToken ct)
     {
         using var response = await SendAsync(HttpMethod.Post, $"api/workbench/runs/{id:D}/retry", input, ct);
@@ -131,6 +152,7 @@ public sealed class DemoWorkbenchClient(HttpClient http)
                 HttpStatusCode.RequestEntityTooLarge => new ApiException(413, "Размер запроса превышает лимит."),
                 HttpStatusCode.UnprocessableEntity => new ApiException(422, "Проверьте параметры лота и содержимое документов."),
                 HttpStatusCode.TooManyRequests => new ApiException(429, "Дождитесь завершения другого прогона."),
+                HttpStatusCode.ServiceUnavailable => new ApiException(503, "Сервис анализа временно недоступен."),
                 _ => new ApiException(502, "Сервис анализа недоступен.")
             };
         }

@@ -63,7 +63,14 @@ public sealed record DemoRoleDto(
 public sealed record DemoQuestionDto(
     string QuestionId, string Audience, string? Role, string Question, string Reason, bool Answered,
     string? Answer = null, IReadOnlyList<JsonElement>? Evidence = null,
-    IReadOnlyList<int>? Sources = null, string Status = "OPEN", string? ClosureReason = null);
+    IReadOnlyList<int>? Sources = null, string Status = "OPEN", string? ClosureReason = null,
+    DemoQuestionSuggestionDto? Suggestion = null);
+
+public sealed record DemoQuestionSuggestionDto(
+    bool Available, string Answer, string? Origin = null, double? Confidence = null,
+    IReadOnlyList<int>? SourceIds = null, IReadOnlyList<string>? Missing = null);
+
+public sealed record DemoSuggestInput(string ActorRole);
 
 public sealed record DemoReportDto(
     string Verdict, string Status, bool Preliminary, IReadOnlyList<JsonElement> PriceOptions,

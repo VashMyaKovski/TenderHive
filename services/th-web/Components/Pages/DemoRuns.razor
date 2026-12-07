@@ -208,12 +208,23 @@
 
             @if (active.Questions is { Count: > 0 } questions)
             {
+                var mainQuestions = questions.Where(item => item.Status != "DEFERRED").ToList();
+                var openQuestions = questions.Where(item => item.Status == "OPEN").ToList();
+                var deferredQuestions = questions.Where(item => item.Status == "DEFERRED").ToList();
                 <section class="card dashboard-panel" aria-labelledby="questions-heading">
                     <h2 id="questions-heading">Вопросы специалисту и юристу</h2>
-                    @foreach (var question in questions)
+                    @if (openQuestions.Count > 0)
                     {
+                        <p class="muted">Блокирующие вопросы: @openQuestions.Count из @questions.Count. Черновик ответа проверяет и отправляет человек.</p>
+                    }
+                    @for (var index = 0; index < mainQuestions.Count; index++)
+                    {
+                        var question = mainQuestions[index];
+                        var openPosition = question.Status == "OPEN"
+                            ? openQuestions.FindIndex(item => item.QuestionId == question.QuestionId) + 1
+                            : 0;
                         <fieldset @key="question.QuestionId">
-                            <legend>@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту") · @AgentLabel(question.Role ?? "")</legend>
+                            <legend>@(openPosition > 0 ? $"{openPosition} из {openQuestions.Count} · " : "")@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту") · @AgentLabel(question.Role ?? "")</legend>
                             <p>@question.Question</p>
                             <p class="muted">@question.Reason</p>
                             @if (question.Evidence is { Count: > 0 } evidence)
@@ -227,7 +238,7 @@
                                 <p class="badge ok">Ответ принят</p>
                                 <p>@question.Answer</p>
                             }
-                            else if (question.Status is "SKIPPED" or "DEFERRED")
+                            else if (question.Status is "SKIPPED")
                             {
                                 <p class="badge warn">@(question.Status == "SKIPPED" ? "Пропущено для теста" : "Лимит уточнений исчерпан")</p>
                                 <p>@question.ClosureReason</p>
@@ -236,7 +247,42 @@
                             {
                                 <label for="@($"answer-{question.QuestionId}")">Ответ</label>
                                 <textarea id="@($"answer-{question.QuestionId}")" rows="2" maxlength="4000" @bind="questionAnswers[question.QuestionId]"></textarea>
-                                <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@(busy || active.IsRunning)">Отправить ответ</button>
+                                <div class="dashboard-actions">
+                                    <button class="secondary" type="button" @onclick="() => SuggestAnswerAsync(question)"
+                                            disabled="@(busy || active.IsRunning || suggestingQuestions.Contains(question.QuestionId))">
+                                        @(suggestingQuestions.Contains(question.QuestionId) ? "Готовим подсказку…" : "Предложить ответ")
+                                    </button>
+                                    <button class="secondary" type="button" @onclick="() => AnswerAsync(question)" disabled="@(busy || active.IsRunning)">Отправить ответ</button>
+                                </div>
+                                @if (suggestionErrors.TryGetValue(question.QuestionId, out var suggestionError))
+                                {
+                                    <p class="error" role="alert">@suggestionError</p>
+                                }
+                                @if (questionSuggestions.TryGetValue(question.QuestionId, out var suggestion))
+                                {
+                                    <div class="question-suggestion">
+                                        <p class="muted">
+                                            <span class="badge info">@SuggestionOriginLabel(suggestion.Origin)</span>
+                                            Уверенность: @ConfidenceLabel(suggestion.Confidence)
+                                            @if (suggestion.SourceIds is { Count: > 0 } sourceIds)
+                                            {
+                                                <span> · Источники № @string.Join(", ", sourceIds)</span>
+                                            }
+                                        </p>
+                                        @if (!suggestion.Available)
+                                        {
+                                            <p class="badge warn">Недостаточно подтверждённых данных</p>
+                                        }
+                                        @if (suggestion.Missing is { Count: > 0 } missing)
+                                        {
+                                            <p class="muted">Не хватает: @string.Join("; ", missing)</p>
+                                        }
+                                        @if (suggestion.Available)
+                                        {
+                                            <p class="muted hint">Черновик подставлен в поле ответа. Проверьте его и отправьте вручную.</p>
+                                        }
+                                    </div>
+                                }
                             }
                             else { <p class="muted">Ответ ожидается от назначенной роли.</p> }
                             @if (!question.Answered && question.Status == "OPEN" && active.CanSkipQuestions && active.CanReviewExtraction)
@@ -245,6 +291,23 @@
                                 <p class="muted">Пропуск не подтверждает данные. Итог останется неполным.</p>
                             }
                         </fieldset>
+                    }
+                    @if (deferredQuestions.Count > 0)
+                    {
+                        <details class="deferred-questions">
+                            <summary>Дополнительные вопросы (@deferredQuestions.Count)</summary>
+                            <ul class="reason-list">
+                                @foreach (var question in deferredQuestions)
+                                {
+                                    <li @key="question.QuestionId">
+                                        <strong>@(question.Audience == "LAWYER" ? "Юристу" : "Специалисту") · @AgentLabel(question.Role ?? "")</strong>
+                                        <p>@question.Question</p>
+                                        <p class="muted">@question.Reason</p>
+                                        <p class="badge warn">@(question.ClosureReason ?? "Отложен и не блокирует этапы")</p>
+                                    </li>
+                                }
+                            </ul>
+                        </details>
                     }
                 </section>
             }

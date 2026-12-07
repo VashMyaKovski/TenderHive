@@ -109,12 +109,18 @@ def journal_for(settings: Settings) -> PostgresJournal:
     )
 
 
+async def _ready(journal: PostgresJournal, settings: Settings) -> None:
+    await journal.ready(settings.prompt_version)
+    if settings.suggestion_prompt_version != settings.prompt_version:
+        await journal.ready(settings.suggestion_prompt_version)
+
+
 def create_app(settings: Settings) -> FastAPI:
     journal = journal_for(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Gateway]]:
-        await journal.ready(settings.prompt_version)
+        await _ready(journal, settings)
         client = Redis.from_url(
             str(settings.redis_url),
             decode_responses=True,
@@ -164,10 +170,12 @@ def create_app(settings: Settings) -> FastAPI:
                     ),
                     models=models,
                     prompt_version=settings.prompt_version,
+                    suggestion_prompt_version=settings.suggestion_prompt_version,
                     confidence_floor=settings.confidence_floor,
                     cache_namespace=(
                         f"{settings.provider}|{base_url}|{embedding_input_type}"
                         f"|{settings.max_completion_tokens}|{settings.reasoning_effort}"
+                        f"|{settings.suggestion_prompt_version}"
                     ),
                 )
             }
@@ -199,7 +207,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/readyz", response_model=None)
     async def readiness() -> dict[str, str] | JSONResponse:
         try:
-            await journal.ready(settings.prompt_version)
+            await _ready(journal, settings)
         except GatewayError:
             return JSONResponse(status_code=503, content={"status": "unavailable"})
         return {"status": "ok"}

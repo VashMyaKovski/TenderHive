@@ -43,6 +43,7 @@ async def _verify_journal(dsn: str) -> None:
     await asyncio.gather(journal.migrate(), journal.migrate())
     await journal.ready("v1")
     await journal.ready("v3")
+    await journal.ready("v4")
 
     job_id, trace_id = uuid4(), uuid4()
     invocation = Invocation(

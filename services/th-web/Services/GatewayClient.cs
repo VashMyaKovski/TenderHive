@@ -114,6 +114,14 @@ public sealed class GatewayClient
     public Task<DemoRunDto> AnswerDemoQuestionAsync(Guid id, DemoAnswerInput input, CancellationToken ct) =>
         SendAsync<DemoRunDto>(HttpMethod.Post, $"api/demo/runs/{id}/questions/answer", input, ct);
 
+    public Task<DemoQuestionSuggestionDto> SuggestDemoQuestionAsync(
+        Guid id, string questionId, string actorRole, CancellationToken ct) =>
+        SendAsync<DemoQuestionSuggestionDto>(
+            HttpMethod.Post,
+            $"api/demo/runs/{id}/questions/{Uri.EscapeDataString(questionId)}/suggest",
+            new DemoSuggestInput(actorRole),
+            ct);
+
     public Task<DemoRunDto> RetryDemoRoleAsync(Guid id, DemoRetryInput input, CancellationToken ct) =>
         SendAsync<DemoRunDto>(HttpMethod.Post, $"api/demo/runs/{id}/retry", input, ct);
 

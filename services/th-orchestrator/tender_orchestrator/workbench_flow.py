@@ -9,7 +9,7 @@ from typing import Annotated
 from uuid import UUID, uuid4, uuid5
 
 import httpx
-from pydantic import Field, HttpUrl, JsonValue, SecretStr
+from pydantic import Field, HttpUrl, JsonValue, SecretStr, model_validator
 
 from contracts.agent_task import AgentResult, ModelCall
 from contracts.models import Artifact, Estimate, Job, Recommendation, SolverResult, StopReason
@@ -64,12 +64,19 @@ class WorkbenchSettings(DemoSettings):
     web_margin_threshold_percent: Percent
     web_penalty_threshold_percent: Percent
     web_profile_ref: str
-    web_max_question_rounds: Annotated[int, Field(ge=1, le=5)]
+    web_model_gw_url: HttpUrl | None = None
+    web_model_gw_timeout_seconds: Annotated[float, Field(gt=0, le=120)] | None = None
     web_allow_test_question_skip: bool
     web_service_token: Annotated[SecretStr, Field(min_length=32)] | None = None
     web_docintel_url: HttpUrl | None = None
     web_database_dsn: SecretStr | None = None
     web_storage_dir: Path | None = None
+
+    @model_validator(mode="after")
+    def validate_model_gateway(self) -> WorkbenchSettings:
+        if (self.web_model_gw_url is None) != (self.web_model_gw_timeout_seconds is None):
+            raise ValueError("Configure both the model gateway URL and timeout for suggestions.")
+        return self
 
 
 @dataclass(slots=True)

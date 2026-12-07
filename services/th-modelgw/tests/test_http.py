@@ -35,6 +35,7 @@ SETTINGS = {
     "embeddings_model": "test/embedding",
     "vision_model": None,
     "prompt_version": "v1",
+    "suggestion_prompt_version": "v4",
     "confidence_floor": 0.65,
     "timeout_seconds": 0.02,
     "max_retries": 2,
@@ -90,7 +91,7 @@ class MemoryJournal:
         self.results: dict[int, InvocationResult] = {}
 
     async def ready(self, version: str) -> None:
-        assert version == "v1"
+        assert version in {"v1", "v3", "v4"}
 
     async def begin(self, invocation: Invocation, replacements: tuple[Replacement, ...]) -> int:
         self.attempts.append((invocation, replacements))
@@ -134,6 +135,7 @@ async def client_for(
             journal if journal is not None else MemoryJournal(),
             settings.models(),
             settings.prompt_version,
+            settings.suggestion_prompt_version,
             0.65,
             "test",
         )
@@ -171,6 +173,69 @@ async def test_structured_provider_receives_the_validated_output_schema() -> Non
                 image_url=None,
             )
         )
+
+
+async def test_question_answer_uses_v4_prompt_and_returns_grounded_draft() -> None:
+    def upstream(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        system = payload["messages"][0]["content"]
+        assert '"kind": "question_answer"' in system
+        assert '"QuestionAnswerSuggestion"' in system
+        assert '"StructuredAnswer"' not in system
+        return completion(
+            {
+                "kind": "question_answer",
+                "answer": "Количество — 1 шт.",
+                "confidence": 0.9,
+                "source_ids": [1],
+                "missing": [],
+            }
+        )
+
+    payload = {
+        **body(
+            "question_answer",
+            [{"type": "evidence_text", "text": "Количество: 1 шт; поставка 2026-12-05."}],
+        ),
+        "prompt_version": "v4",
+    }
+    async with client_for(upstream, MemoryCache()) as client:
+        result = await client.post(PATH, json=payload)
+
+    assert result.status_code == 200
+    assert result.json()["prompt_version"] == "v4"
+    assert result.json()["answer"] == {
+        "kind": "question_answer",
+        "answer": "Количество — 1 шт.",
+        "confidence": 0.9,
+        "source_ids": [1],
+        "missing": [],
+    }
+
+
+async def test_question_answer_rejects_an_unknown_source_and_the_active_prompt() -> None:
+    def upstream(_: httpx.Request) -> httpx.Response:
+        return completion(
+            {
+                "kind": "question_answer",
+                "answer": "Выдуманный ответ.",
+                "confidence": 0.8,
+                "source_ids": [2],
+                "missing": [],
+            }
+        )
+
+    evidence = [{"type": "evidence_text", "text": "Единственный фрагмент."}]
+    async with client_for(upstream, MemoryCache()) as client:
+        unknown_source = await client.post(
+            PATH, json={**body("question_answer", evidence), "prompt_version": "v4"}
+        )
+        active_prompt = await client.post(PATH, json=body("question_answer", evidence))
+
+    assert unknown_source.status_code == 502
+    assert unknown_source.json()["code"] == "invalid_provider_response"
+    assert active_prompt.status_code == 422
+    assert active_prompt.json()["code"] == "unsupported_prompt_version"
 
 
 def body(task: str, context: Sequence[object]) -> dict[str, object]:

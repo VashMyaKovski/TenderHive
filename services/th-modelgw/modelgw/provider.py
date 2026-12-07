@@ -8,7 +8,7 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from modelgw.application import ModelCall
 from modelgw.errors import Failure, GatewayError
-from modelgw.schemas import EmbeddingVector, StructuredAnswer
+from modelgw.schemas import EmbeddingVector, QuestionAnswerSuggestion, StructuredAnswer
 
 
 class _Message(BaseModel):
@@ -79,11 +79,17 @@ class OpenAICompatibleProvider:
         if call.image_url is not None:
             user_parts.append({"type": "image_url", "image_url": {"url": call.image_url}})
         prompt = call.prompt
-        if call.task not in {"risk_assessment", "vision", "document_draft", "embeddings"}:
+        if call.task == "question_answer":
+            schema = QuestionAnswerSuggestion.model_json_schema()
+        elif call.task not in {"risk_assessment", "vision", "document_draft", "embeddings"}:
+            schema = StructuredAnswer.model_json_schema()
+        else:
+            schema = None
+        if schema is not None:
             prompt = (
                 (prompt or "")
                 + "\nThe response must satisfy this JSON schema: "
-                + json.dumps(StructuredAnswer.model_json_schema(), ensure_ascii=False)
+                + json.dumps(schema, ensure_ascii=False)
             )
         messages: list[JsonValue] = [
             {"role": "system", "content": prompt},

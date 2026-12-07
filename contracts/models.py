@@ -73,6 +73,23 @@ class LegacyDocument(Contract):
     source: NonEmpty
 
 
+class QuestionSuggestion(Contract):
+    """A verified draft answer offered to a human; it never closes the question."""
+
+    available: bool = False
+    answer: str = ""
+    origin: Literal["RULE", "MODEL"] | None = None
+    confidence: Confidence | None = None
+    source_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list)
+    missing: list[NonEmpty] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_draft(self) -> QuestionSuggestion:
+        if self.available and (not self.answer or self.origin is None):
+            raise ValueError("an available suggestion requires an answer and an origin")
+        return self
+
+
 class ClarificationQuestion(Contract):
     """A question shown to a specialist or a lawyer while other checks continue."""
 
@@ -86,6 +103,7 @@ class ClarificationQuestion(Contract):
     status: QuestionStatus = "OPEN"
     answer: JsonValue = None
     answered_at: UtcDatetime | None = None
+    suggestion: QuestionSuggestion | None = None
 
 
 class RoleVerification(Contract):

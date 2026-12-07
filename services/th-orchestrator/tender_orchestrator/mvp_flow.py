@@ -9,6 +9,7 @@ import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime, time
 from decimal import Decimal, InvalidOperation
+from typing import Final, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
@@ -28,12 +29,34 @@ from contracts.models import (
 from tender_orchestrator.csv_inputs import parse_inventory, parse_offers
 from tender_orchestrator.demo_flow import _auth, _ok, _post_job, _url, _verify_content, agent
 from tender_orchestrator.models import JobView
+from tender_orchestrator.question_policy import (
+    CLOSED_STATUSES,
+    normalize,
+    question_roles,
+    record_question,
+)
 from tender_orchestrator.workbench_extraction import ExtractionReview, extract
 from tender_orchestrator.workbench_flow import Run, WorkbenchSettings
 from tender_orchestrator.workbench_inputs import decimal_text
 
 _LOG = logging.getLogger("uvicorn.error.mvp")
 _ROLES = ("extraction", "legal", "supply", "resource", "estimate", "risk", "document")
+_MAX_EVIDENCE = 24
+_WORD_NUMBERS: Final = {
+    "один": 1,
+    "одна": 1,
+    "одно": 1,
+    "два": 2,
+    "две": 2,
+    "три": 3,
+    "четыре": 4,
+    "пять": 5,
+    "шесть": 6,
+    "семь": 7,
+    "восемь": 8,
+    "девять": 9,
+    "десять": 10,
+}
 
 
 def _objects(value: JsonValue | None) -> list[dict[str, JsonValue]]:
@@ -53,18 +76,17 @@ def _answered(run: Run, role: str, text: str) -> bool:
 
 
 def _closed_question(run: Run, role: str, text: str, statuses: Sequence[str]) -> bool:
-    normalized = " ".join(text.casefold().split()).rstrip(" .?!")
+    normalized = normalize(text)
     return any(
-        item.get("role") == role
+        role in question_roles(item)
         and item.get("status") in statuses
-        and " ".join(str(item.get("question", "")).casefold().split()).rstrip(" .?!") == normalized
+        and normalize(item.get("question")) == normalized
         for item in run.questions
     )
 
 
 def _remember_question(run: Run, question: dict[str, JsonValue]) -> None:
-    if not any(item.get("question_id") == question.get("question_id") for item in run.questions):
-        run.questions.append(question)
+    record_question(run.questions, question)
 
 
 def _incomplete(run: Run, reason: str) -> None:
@@ -134,10 +156,14 @@ def _stock_text(row: InventoryRow) -> str:
 def _number(value: JsonValue | None) -> Decimal | None:
     if isinstance(value, bool) or not isinstance(value, str | int | float | Decimal):
         return None
+    text = str(value).strip().casefold()
     try:
-        number = Decimal(str(value).replace(",", "."))
+        number = Decimal(text.replace(",", "."))
     except InvalidOperation:
-        return None
+        word = text.split(maxsplit=1)[0] if text else ""
+        if word not in _WORD_NUMBERS:
+            return None
+        number = Decimal(_WORD_NUMBERS[word])
     return number if number.is_finite() and number > 0 else None
 
 
@@ -156,10 +182,7 @@ async def _call(
     if isinstance(evidence, list):
         evidence = list(evidence)
         for question in run.questions:
-            if (
-                question.get("status") in {"ANSWERED", "SKIPPED", "DEFERRED"}
-                and question.get("role") == role
-            ):
+            if question.get("status") in CLOSED_STATUSES and role in question_roles(question):
                 evidence.append(
                     {
                         "source_id": max((int(item["source_id"]) for item in evidence), default=0)
@@ -169,6 +192,8 @@ async def _call(
                         "category": "normalization",
                     }
                 )
+        if len(evidence) > _MAX_EVIDENCE:
+            evidence = [*evidence[: _MAX_EVIDENCE - 8], *evidence[-8:]]
         payload = {**payload, "evidence": evidence}
     run.message("orchestrator", role, "SENT", role, None)
     if view.execution_id is None:
@@ -191,10 +216,11 @@ async def _call(
         run.stage_errors[role] = str(result.result.get("code", "agent_failed"))
     else:
         run.stage_errors.pop(role, None)
-    _questions(result, run, prefix=role, round_limit=settings.web_max_question_rounds)
+    _questions(result, run, prefix=role)
     drafts = _objects(result.result.get("questions"))
     if (
         result.status == "NEEDS_REVIEW"
+        and result.agent_role != "document"
         and drafts
         and all(_answered(run, role, str(item.get("question", ""))) for item in drafts)
     ):
@@ -204,8 +230,8 @@ async def _call(
     return result
 
 
-def _questions(result: AgentResult, run: Run, *, prefix: str, round_limit: int) -> None:
-    history = [item for item in run.questions if item.get("role") == result.agent_role]
+def _questions(result: AgentResult, run: Run, *, prefix: str) -> None:
+    history = [item for item in run.questions if result.agent_role in question_roles(item)]
     previous_round = max(
         (
             int(question_round)
@@ -239,24 +265,22 @@ def _questions(result: AgentResult, run: Run, *, prefix: str, round_limit: int) 
             if isinstance(raw_sources, list)
             else []
         )
-        question = {
+        question: dict[str, JsonValue] = {
             "question_id": identifier,
             "audience": raw.get("audience", "SPECIALIST"),
             "role": result.agent_role,
+            "roles": cast(JsonValue, [result.agent_role]),
             "question": text,
             "reason": raw.get("reason", ""),
-            "sources": source_ids,
+            "sources": cast(JsonValue, source_ids),
             "evidence": _unique_evidence(
                 [item for item in result.evidence if item.get("source_id") in source_ids]
             ),
             "round": question_round,
-            "status": "OPEN" if question_round <= round_limit else "DEFERRED",
-            "closure_reason": None
-            if question_round <= round_limit
-            else "Лимит раундов уточнения исчерпан. Вопрос остался нерешённым.",
+            "status": "OPEN",
+            "closure_reason": None,
         }
-        if not any(item.get("question_id") == identifier for item in run.questions):
-            run.questions.append(question)
+        record_question(run.questions, question)
 
 
 def _blocked(run: Run, roles: Sequence[str]) -> bool:
@@ -271,10 +295,14 @@ def _required_quantity(run: Run, extraction: AgentResult) -> Decimal | None:
     quantities = {
         number
         for item in _objects(extraction.result.get("items"))
-        if item.get("kind") in {"resource", "quantity", "quantity requirement"}
-        and (number := _number(item.get("value"))) is not None
+        if _is_quantity(item) and (number := _number(item.get("value"))) is not None
     }
     return next(iter(quantities)) if len(quantities) == 1 else None
+
+
+def _is_quantity(item: dict[str, JsonValue]) -> bool:
+    kind = str(item.get("kind", "")).casefold()
+    return "quantity" in kind or "resource" in kind
 
 
 async def _tender_evidence(
@@ -289,17 +317,22 @@ async def _tender_evidence(
         review = run.extraction_review or await extract(
             http, settings.web_docintel_url, run.id, uuid5(run.id, "trace"), binary_uploads
         )
-        for index, item in enumerate(review.text_blocks or review.requirements, 1):
-            upload = next(
-                (u for u in run.uploads if u.document.file_id == item.source.file_id), None
-            )
+        # Docintel returns many paragraph blocks. Group them by page so the model gets
+        # the whole document within the 24-fragment contract instead of losing its tail.
+        grouped: dict[tuple[UUID, int], list[object]] = {}
+        for item in review.text_blocks or review.requirements:
+            grouped.setdefault((item.source.file_id, item.source.page), []).append(item)
+        for (file_id, page), items in list(grouped.items())[:18]:
+            text = "\n".join(str(getattr(item, "text", "")) for item in items).strip()[:12000]
+            if not text:
+                continue
             evidence.append(
                 _evidence(
-                    index,
-                    item.text,
+                    len(evidence) + 1,
+                    text,
                     "tender",
-                    page=item.source.page,
-                    document_id=upload.document.file_id if upload else None,
+                    page=page,
+                    document_id=file_id,
                 )
             )
     for upload in run.uploads:
@@ -545,7 +578,11 @@ async def _solve(
     remaining = needed - stock_quantity
     if remaining > 0 and supply is not None:
         purchases, purchase_cost, remaining = _select_purchases(
-            run, remaining, offers, _objects(supply.result.get("items")), offer_evidence
+            run,
+            remaining,
+            offers,
+            _objects(supply.result.get("items")),
+            offer_evidence,
         )
     if remaining > 0:
         _remember_question(
@@ -695,11 +732,63 @@ async def _documents(
         else "Отчёт сформирован по проверенным данным.",
     }
     generated = await _call(http, settings, run, view, "document", payload)
-    if generated.status != "DONE":
-        return {}, []
-    raw = generated.result.get("artifacts")
-    if not isinstance(raw, list):
-        raise RuntimeError("document agent returned no artifacts")
+    if generated.status == "DONE":
+        raw = generated.result.get("artifacts")
+        if isinstance(raw, list):
+            raw = _mvp_artifacts(raw)
+            return await _download_artifacts(http, settings, raw), raw
+    # The document agent can keep asking questions after every answer. Once a
+    # human resolved its questions, do not loop forever or fail the run: render a
+    # preliminary package from the validated solver result and known narrative.
+    narrative = generated.result.get("narrative")
+    if not isinstance(narrative, str) or not narrative.strip():
+        narrative = "Отчёт сформирован по проверенным данным."
+    rendering = result.model_copy(update={"status": "READY", "preliminary": True})
+    render_view = (
+        view.model_copy(
+            update={"execution_id": uuid5(view.execution_id, f"artifacts:{run.attempt}")}
+        )
+        if view.execution_id is not None
+        else view
+    )
+    rendered = await agent(
+        http,
+        settings,
+        render_view,
+        "document",
+        {
+            "solver_result": rendering.model_dump(mode="json"),
+            "narrative": narrative,
+        },
+    )
+    raw = rendered.result.get("artifacts")
+    if rendered.status == "DONE" and isinstance(raw, list):
+        raw = _mvp_artifacts(raw)
+        if not raw:
+            return {}, []
+        run.role_results["document"] = rendered
+        run.stage_errors.pop("document", None)
+        run.message(
+            "document",
+            "orchestrator",
+            rendered.status,
+            "document",
+            {"task_id": str(rendered.task_id), "result": {**rendered.result, "artifacts": raw}},
+        )
+        return await _download_artifacts(http, settings, raw), raw
+    return {}, []
+
+
+def _mvp_artifacts(raw: list[JsonValue]) -> list[JsonValue]:
+    """The MVP receipt accepts PDF and XLSX only; legacy rendering also adds DOCX."""
+    return [item for item in raw if isinstance(item, dict) and item.get("kind") in {"PDF", "XLSX"}]
+
+
+async def _download_artifacts(
+    http: httpx.AsyncClient,
+    settings: WorkbenchSettings,
+    raw: list[JsonValue],
+) -> dict[str, bytes]:
     artifacts: dict[str, bytes] = {}
     for item in raw:
         artifact = Artifact.model_validate(item)
@@ -711,7 +800,7 @@ async def _documents(
         )
         _verify_content(artifact, response.content)
         artifacts[f"offer.{artifact.kind.lower()}"] = response.content
-    return artifacts, raw
+    return artifacts
 
 
 async def run_mvp(
@@ -795,7 +884,10 @@ async def run_mvp(
         for index, row in enumerate(stock, len(tender) + len(offer_evidence) + 1)
     ]
     legal_evidence = await _legal_evidence(
-        http, settings, run, len(tender) + len(offer_evidence) + len(stock_evidence) + 1
+        http,
+        settings,
+        run,
+        len(tender) + len(offer_evidence) + len(stock_evidence) + 1,
     )
 
     extraction = await _call(
@@ -835,7 +927,6 @@ async def run_mvp(
             ),
             run,
             prefix="quantity",
-            round_limit=settings.web_max_question_rounds,
         )
         if not _blocked(run, ("extraction",)):
             _incomplete(run, "Количество товара не подтверждено. Цена не рассчитана.")

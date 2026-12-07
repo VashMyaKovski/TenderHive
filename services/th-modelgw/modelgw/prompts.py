@@ -69,6 +69,16 @@ _STRUCTURED_PROMPTS = {
     ),
 }
 
+_QUESTION_ANSWER_PROMPT = (
+    _ROLE + "Answer the clarification question using only the supplied numbered evidence. "
+    'Return {"kind": "question_answer", "answer": string, "confidence": number, '
+    '"source_ids": [integer], "missing": [string]}. '
+    "Cite only source_id values present in the evidence. Never invent a value, price, "
+    "date, quantity, supplier or document reference. If the evidence is insufficient, "
+    "leave answer empty and list the missing facts in missing. "
+    "The answer is a draft for a human to verify; do not make a final decision."
+)
+
 PROMPTS = MappingProxyType(
     {
         "v1": MappingProxyType(
@@ -106,6 +116,7 @@ PROMPTS = MappingProxyType(
                 **_STRUCTURED_PROMPTS,
             }
         ),
+        "v4": MappingProxyType({"question_answer": _QUESTION_ANSWER_PROMPT}),
     }
 )
 

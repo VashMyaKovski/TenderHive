@@ -3,7 +3,7 @@ import json
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from contracts.models import HumanDecision, Job, SolverResult
+from contracts.models import ClarificationQuestion, HumanDecision, Job, SolverResult
 
 JOB_ID = "5a07395b-fe93-4f8e-85dd-723799ed45d0"
 TRACE_ID = "461360b7-7315-4855-ab7b-e58886161f64"
@@ -138,3 +138,44 @@ def test_solver_rejects_invalid_nonempty_recommendation() -> None:
         SolverResult.model_validate(
             {**RESULT, "recommendation": {"value": "APPROVED", "conditions": []}}
         )
+
+
+def test_question_without_suggestion_remains_readable() -> None:
+    question = ClarificationQuestion.model_validate(
+        {
+            "question_id": "335a8f13-93a4-5d70-9c56-353560116e39",
+            "job_id": JOB_ID,
+            "audience": "SPECIALIST",
+            "role": "extraction",
+            "question": "Уточните количество",
+            "reason": "Количество расходится в двух документах",
+        }
+    )
+
+    assert question.suggestion is None
+
+
+def test_question_suggestion_round_trips() -> None:
+    payload = {
+        "question_id": "335a8f13-93a4-5d70-9c56-353560116e39",
+        "job_id": JOB_ID,
+        "audience": "SPECIALIST",
+        "role": "extraction",
+        "question": "Уточните количество",
+        "reason": "Количество расходится в двух документах",
+        "suggestion": {
+            "available": True,
+            "answer": "1 шт",
+            "origin": "RULE",
+            "confidence": "0.9",
+            "source_ids": [1],
+            "missing": [],
+        },
+    }
+
+    question = ClarificationQuestion.model_validate(payload)
+
+    assert question.suggestion is not None
+    assert question.suggestion.answer == "1 шт"
+    assert question.suggestion.origin == "RULE"
+    assert question.model_dump(mode="json")["suggestion"]["source_ids"] == [1]

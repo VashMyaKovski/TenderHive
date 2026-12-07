@@ -11,7 +11,15 @@ from modelgw.assessment import assess_risk
 from modelgw.context import prepare_context
 from modelgw.errors import Failure, GatewayError
 from modelgw.privacy import redact_public_text
-from modelgw.schemas import InferenceRequest, Knowledge, ModelRisk, Penalty, PublicImage, Task
+from modelgw.schemas import (
+    InferenceRequest,
+    Knowledge,
+    ModelRisk,
+    Penalty,
+    PublicImage,
+    QuestionAnswerSuggestion,
+    Task,
+)
 
 
 def request_for(task: Task, context: list[dict[str, object]]) -> InferenceRequest:
@@ -159,3 +167,61 @@ def test_vision_discards_pixels_hidden_by_transparency() -> None:
     assert image_url is not None
     with Image.open(BytesIO(b64decode(image_url.split(",", 1)[1]))) as output:
         assert output.getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_question_answer_accepts_only_numbered_text_evidence() -> None:
+    request = request_for(
+        "question_answer",
+        [{"type": "evidence_text", "text": "Количество: 1 шт; поставка 2026-12-05."}],
+    )
+
+    prepared = prepare_context(request)
+
+    assert prepared.texts == ("Количество: 1 шт; поставка 2026-12-05.",)
+    assert prepared.image_url is None
+    assert prepared.knowledge is None and prepared.penalty is None
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        [
+            {
+                "type": "knowledge",
+                "rules_version": "kb1",
+                "penalty_daily_threshold_percent": "0.1",
+            }
+        ],
+        [{"type": "penalty", "daily_percent": "0.15"}],
+        [
+            {
+                "type": "public_image",
+                "data": b64encode(b"not-an-image").decode("ascii"),
+            }
+        ],
+    ],
+)
+def test_question_answer_rejects_non_text_context(context: list[dict[str, object]]) -> None:
+    request = request_for("question_answer", context)
+
+    with pytest.raises(GatewayError) as error:
+        prepare_context(request)
+
+    assert error.value.code == Failure.INVALID_CONTEXT
+
+
+def test_question_answer_requires_an_answer_or_missing_data() -> None:
+    with pytest.raises(ValidationError):
+        QuestionAnswerSuggestion.model_validate(
+            {"answer": "", "confidence": 0.5, "source_ids": [], "missing": []}
+        )
+
+    suggestion = QuestionAnswerSuggestion.model_validate(
+        {
+            "answer": "",
+            "confidence": 0.4,
+            "source_ids": [],
+            "missing": ["Не указана единица измерения"],
+        }
+    )
+    assert suggestion.missing == ["Не указана единица измерения"]

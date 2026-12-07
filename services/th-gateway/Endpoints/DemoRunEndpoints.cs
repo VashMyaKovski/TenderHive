@@ -54,6 +54,9 @@ public static class DemoRunEndpoints
             return Results.Accepted(value: await service.AnswerQuestionAsync(runId, input, context.User.ToUserContext(), ct));
         });
 
+        runs.MapPost("/{runId:guid}/questions/{questionId:guid}/suggest", async (Guid runId, Guid questionId, HttpContext context, DemoRuns service, CancellationToken ct) =>
+            Results.Ok(await service.SuggestAsync(runId, questionId, context.User.ToUserContext(), ct)));
+
         runs.MapPost("/{runId:guid}/retry", async (Guid runId, HttpContext context, DemoRuns service, CancellationToken ct) =>
         {
             var input = await ReadAsync<DemoRetryInput>(context, 512, ct);

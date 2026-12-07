@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using TenderHive.Contracts;
 using TenderHive.Gateway.Services;
 
@@ -12,6 +13,93 @@ public sealed class DemoRunsTests
     private static readonly UserContext Owner = new("specialist", AppRole.TenderSpecialist);
     private static readonly UserContext Reviewer = new("lawyer", AppRole.Lawyer);
     private static readonly UserContext Stranger = new("other-specialist", AppRole.TenderSpecialist);
+
+    [Fact]
+    public void Python_decimal_strings_deserialize_into_a_demo_run()
+    {
+        const string payload = """
+            {
+              "id": "20c2e075-cdf7-48dc-b19b-30eb144b7839",
+              "title": "Fixture",
+              "status": "WAITING_HUMAN",
+              "phase": "awaiting_answers",
+              "trace_id": "e54511fb-7d2d-5d34-a34c-548ec26738f6",
+              "documents": [],
+              "messages": [],
+              "recommendation": null,
+              "card": null,
+              "artifacts": [],
+              "error": null,
+              "facts": {
+                "quantity": "2",
+                "offer_validity_workdays": 90,
+                "unit_cost": "950.50",
+                "offer_price": "2375",
+                "available_quantity": "2",
+                "penalty_daily_percent": "0.15",
+                "delivery_deadline": "2026-12-04"
+              },
+              "questions": [
+                {
+                  "question_id": "335a8f13-93a4-5d70-9c56-353560116e39",
+                  "audience": "SPECIALIST",
+                  "role": "extraction",
+                  "question": "Clarify scope",
+                  "reason": "Ambiguous",
+                  "sources": [1.0, 4.0],
+                  "evidence": [],
+                  "answered": false,
+                  "status": "OPEN",
+                  "closure_reason": null
+                }
+              ]
+            }
+            """;
+
+        var run = JsonSerializer.Deserialize<DemoRunDto>(payload, JsonContract.Options);
+
+        Assert.NotNull(run);
+        Assert.Equal("WAITING_HUMAN", run.Status);
+        Assert.Equal(2m, run.Facts!.Quantity);
+        Assert.Equal(950.50m, run.Facts.UnitCost);
+        Assert.Equal(0.15m, run.Facts.PenaltyDailyPercent);
+        Assert.Equal<DateOnly?>(new DateOnly(2026, 12, 4), run.Facts.DeliveryDeadline);
+        Assert.Equal(new[] { 1, 4 }, Assert.Single(run.Questions!).Sources);
+        Assert.Null(Assert.Single(run.Questions!).Suggestion);
+    }
+
+    [Fact]
+    public void Question_suggestion_deserializes_with_snake_case_fields()
+    {
+        const string payload = """
+            {
+              "question_id": "335a8f13-93a4-5d70-9c56-353560116e39",
+              "audience": "SPECIALIST",
+              "role": "extraction",
+              "question": "Уточните количество",
+              "reason": "Количество расходится",
+              "answered": false,
+              "status": "OPEN",
+              "suggestion": {
+                "available": true,
+                "answer": "1 шт",
+                "origin": "RULE",
+                "confidence": 0.9,
+                "source_ids": [1, 4],
+                "missing": []
+              }
+            }
+            """;
+
+        var question = JsonSerializer.Deserialize<DemoQuestionDto>(payload, JsonContract.Options);
+
+        Assert.NotNull(question?.Suggestion);
+        Assert.True(question.Suggestion.Available);
+        Assert.Equal("1 шт", question.Suggestion.Answer);
+        Assert.Equal("RULE", question.Suggestion.Origin);
+        Assert.Equal(0.9, question.Suggestion.Confidence);
+        Assert.Equal(new[] { 1, 4 }, question.Suggestion.SourceIds);
+    }
 
     [Fact]
     public async Task Only_owner_can_skip_a_question_when_test_skip_is_enabled()
@@ -47,6 +135,55 @@ public sealed class DemoRunsTests
         await fixture.Runs.AnswerQuestionAsync(run.Id, new DemoAnswerInput(questionId, "Confirmed"), Reviewer, CancellationToken.None);
         var restored = await fixture.BuildGateway().GetAsync(run.Id, Reviewer, CancellationToken.None);
         Assert.True(Assert.Single(restored.Questions!).Answered);
+    }
+
+    [Fact]
+    public async Task Suggestion_uses_the_assigned_role_and_never_sends_an_answer()
+    {
+        using var fixture = new DemoFixture();
+        var questionId = Guid.Parse(fixture.OpenQuestion());
+
+        var wrongRole = await Assert.ThrowsAsync<ApiException>(() => fixture.Runs.SuggestAsync(
+            fixture.Run.Id, questionId, Owner, CancellationToken.None));
+        var suggestion = await fixture.Runs.SuggestAsync(
+            fixture.Run.Id, questionId, Reviewer, CancellationToken.None);
+
+        Assert.Equal(403, wrongRole.StatusCode);
+        Assert.True(suggestion.Available);
+        Assert.Equal("RULE", suggestion.Origin);
+        Assert.Equal("Требуется дилерский договор.", suggestion.Answer);
+        Assert.Equal(1, fixture.SuggestCount);
+        Assert.Equal(0, fixture.AnswerCount);
+        Assert.Equal(0, fixture.DecisionCount);
+    }
+
+    [Fact]
+    public async Task Suggestion_is_rejected_for_a_closed_question()
+    {
+        using var fixture = new DemoFixture();
+        var questionId = Guid.Parse(fixture.OpenQuestion());
+        await fixture.Runs.AnswerQuestionAsync(
+            fixture.Run.Id, new DemoAnswerInput(questionId.ToString(), "Confirmed"), Reviewer,
+            CancellationToken.None);
+
+        var conflict = await Assert.ThrowsAsync<ApiException>(() => fixture.Runs.SuggestAsync(
+            fixture.Run.Id, questionId, Reviewer, CancellationToken.None));
+
+        Assert.Equal(409, conflict.StatusCode);
+        Assert.Equal(0, fixture.SuggestCount);
+    }
+
+    [Fact]
+    public async Task Unavailable_model_gateway_is_reported_as_503_without_answering()
+    {
+        using var fixture = new DemoFixture { SuggestUnavailable = true };
+        var questionId = Guid.Parse(fixture.OpenQuestion());
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => fixture.Runs.SuggestAsync(
+            fixture.Run.Id, questionId, Reviewer, CancellationToken.None));
+
+        Assert.Equal(503, error.StatusCode);
+        Assert.Equal(0, fixture.AnswerCount);
     }
 
     [Fact]
@@ -195,8 +332,11 @@ public sealed class DemoRunsTests
         public byte[] FileBytes { get; } = "%PDF-test"u8.ToArray();
         public bool SendInvalidHash { get; set; }
         public bool RunExpired { get; init; }
+        public bool SuggestUnavailable { get; init; }
         public int DecisionCount { get; private set; }
         public int DownloadCount { get; private set; }
+        public int AnswerCount { get; private set; }
+        public int SuggestCount { get; private set; }
         public DemoDecisionInput? SubmittedDecision { get; private set; }
 
         public DemoFixture(DemoCardDto? card = null)
@@ -244,10 +384,28 @@ public sealed class DemoRunsTests
             {
                 var answer = await request.Content!.ReadFromJsonAsync<DemoAnswerInput>(JsonContract.Options, ct);
                 Assert.Equal(Assert.Single(Run.Questions!).QuestionId, answer!.QuestionId);
+                AnswerCount++;
                 Run = Run with { Questions = Run.Questions!.Select(question => question with {
                     Answered = !answer.SkipForTest, Answer = answer.SkipForTest ? null : answer.Answer,
                     Status = answer.SkipForTest ? "SKIPPED" : "ANSWERED"
                 }).ToArray() };
+            }
+            else if (Run.Questions is { Count: > 0 } questions &&
+                     path == $"/api/workbench/runs/{Run.Id:D}/questions/{questions[0].QuestionId}/suggest")
+            {
+                var input = await request.Content!.ReadFromJsonAsync<DemoSuggestInput>(JsonContract.Options, ct);
+                Assert.Equal("LAWYER", input!.ActorRole);
+                SuggestCount++;
+                if (SuggestUnavailable)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                }
+                var suggestion = new DemoQuestionSuggestionDto(
+                    true, "Требуется дилерский договор.", "RULE", 0.9, [1], []);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(suggestion, options: JsonContract.Options)
+                };
             }
             else if (path == $"/api/workbench/runs/{Run.Id:D}/artifacts/offer.pdf")
             {

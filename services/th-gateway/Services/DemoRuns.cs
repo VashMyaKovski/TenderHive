@@ -127,11 +127,7 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
         var run = await GetVisibleAsync(id, access, actor, ct);
         var question = run.Questions?.FirstOrDefault(item => item.QuestionId == input.QuestionId)
             ?? throw new ApiException(404, "Вопрос не найден.");
-        var allowed = input.SkipForTest ? access.IsOwner(actor) && run.CanSkipQuestions : question.Audience switch
-        {
-            "LAWYER" => actor.Role == AppRole.Lawyer,
-            _ => actor.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead
-        };
+        var allowed = input.SkipForTest ? access.IsOwner(actor) && run.CanSkipQuestions : CanAnswer(question, actor);
         if (!allowed)
         {
             throw new ApiException(403, "Ответ на этот вопрос назначен другой роли.");
@@ -143,6 +139,26 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
         var updated = await workbench.AnswerQuestionAsync(id, input, ct);
         registry.RecordReviewer(id, actor);
         return Present(updated, actor, access.IsOwner(actor));
+    }
+
+    public async Task<DemoQuestionSuggestionDto> SuggestAsync(
+        Guid id, Guid questionId, UserContext actor, CancellationToken ct)
+    {
+        var access = Find(id);
+        var run = await GetVisibleAsync(id, access, actor, ct);
+        var question = run.Questions?.FirstOrDefault(item =>
+            string.Equals(item.QuestionId, questionId.ToString(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new ApiException(404, "Вопрос не найден.");
+        if (!CanAnswer(question, actor))
+        {
+            throw new ApiException(403, "Подсказка назначена другой роли.");
+        }
+        if (question.Status != "OPEN")
+        {
+            throw new ApiException(409, "Вопрос уже закрыт или отложен.");
+        }
+        return await workbench.SuggestQuestionAsync(
+            id, questionId, question.Audience == "LAWYER" ? "LAWYER" : "SPECIALIST", ct);
     }
 
     public async Task<DemoRunDto> RetryRoleAsync(Guid id, DemoRetryInput input, UserContext actor, CancellationToken ct)
@@ -202,6 +218,14 @@ public sealed class DemoRuns(DemoWorkbenchClient workbench, DemoRunRegistry regi
             "SUPPLY" => actor.Role == AppRole.Procurement,
             "LAWYER" => actor.Role == AppRole.Lawyer,
             "DIVISION_HEAD" => actor.Role == AppRole.DepartmentHead,
+            _ => false
+        };
+
+    private static bool CanAnswer(DemoQuestionDto question, UserContext actor) =>
+        question.Audience switch
+        {
+            "LAWYER" => actor.Role == AppRole.Lawyer,
+            "SPECIALIST" => actor.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead,
             _ => false
         };
 

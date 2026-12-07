@@ -24,6 +24,7 @@ from modelgw.schemas import (
     ModelEmbeddings,
     ModelRisk,
     ModelText,
+    QuestionAnswerSuggestion,
     RiskAnswer,
     StructuredAnswer,
     Task,
@@ -44,7 +45,7 @@ class ModelCall:
 
 class ModelReply(Contract):
     model_version: Identifier
-    output: ModelRisk | ModelText | ModelEmbeddings | StructuredAnswer
+    output: ModelRisk | ModelText | ModelEmbeddings | StructuredAnswer | QuestionAnswerSuggestion
 
 
 class ModelProvider(Protocol):
@@ -65,6 +66,7 @@ class Gateway:
         journal: Journal,
         models: dict[Task, str | None],
         prompt_version: str,
+        suggestion_prompt_version: str,
         confidence_floor: float,
         cache_namespace: str,
     ) -> None:
@@ -73,6 +75,7 @@ class Gateway:
         self._journal = journal
         self._models = models
         self._prompt_version = prompt_version
+        self._suggestion_prompt_version = suggestion_prompt_version
         self._confidence_floor = confidence_floor
         self._cache_namespace = cache_namespace
 
@@ -88,7 +91,8 @@ class Gateway:
         cache_hit = False
         outcome = "internal_error"
         try:
-            if request.prompt_version != self._prompt_version:
+            prompt_version = self._prompt_version_for(request.task)
+            if request.prompt_version != prompt_version:
                 raise GatewayError(Failure.UNSUPPORTED_PROMPT)
             if model is None or provider is None:
                 raise GatewayError(Failure.TASK_DISABLED)
@@ -96,7 +100,7 @@ class Gateway:
             call = ModelCall(
                 task=request.task,
                 model=model,
-                prompt=system_prompt(self._prompt_version, request.task),
+                prompt=system_prompt(prompt_version, request.task),
                 texts=context.texts,
                 image_url=context.image_url,
             )
@@ -120,7 +124,7 @@ class Gateway:
                 answer=answer,
                 confidence=confidence,
                 model_version=reply.model_version,
-                prompt_version=self._prompt_version,
+                prompt_version=prompt_version,
                 cached=cache_hit,
                 trace_id=trace_id,
             )
@@ -184,7 +188,18 @@ class Gateway:
                 result.duration_ms,
             )
 
+    def _prompt_version_for(self, task: Task) -> str:
+        if task == "question_answer":
+            return self._suggestion_prompt_version
+        return self._prompt_version
+
     def _request_hash(self, call: ModelCall) -> str:
+        if call.task == "question_answer":
+            output_schema = QuestionAnswerSuggestion.model_json_schema()
+        elif call.task in {"risk_assessment", "vision", "document_draft", "embeddings"}:
+            output_schema = None
+        else:
+            output_schema = StructuredAnswer.model_json_schema()
         request_key = json.dumps(
             [
                 self._cache_namespace,
@@ -194,9 +209,7 @@ class Gateway:
                 call.prompt,
                 call.texts,
                 call.image_url,
-                StructuredAnswer.model_json_schema()
-                if call.task not in {"risk_assessment", "vision", "document_draft", "embeddings"}
-                else None,
+                output_schema,
             ],
             ensure_ascii=False,
             separators=(",", ":"),
@@ -232,6 +245,8 @@ class Gateway:
                     | "report_narrative"
                 ):
                     output = StructuredAnswer.model_validate(raw)
+                case "question_answer":
+                    output = QuestionAnswerSuggestion.model_validate(raw)
                 case _:
                     output = ModelText.model_validate(raw)
             self._validate_output(call, output)
@@ -248,7 +263,12 @@ class Gateway:
 
     @staticmethod
     def _validate_output(
-        call: ModelCall, output: ModelRisk | ModelText | ModelEmbeddings | StructuredAnswer
+        call: ModelCall,
+        output: ModelRisk
+        | ModelText
+        | ModelEmbeddings
+        | StructuredAnswer
+        | QuestionAnswerSuggestion,
     ) -> None:
         try:
             match call.task, output:
@@ -272,6 +292,10 @@ class Gateway:
                     ):
                         raise GatewayError(Failure.INVALID_PROVIDER_RESPONSE)
                     return
+                case "question_answer", QuestionAnswerSuggestion() as suggestion:
+                    if all(source <= len(call.texts) for source in suggestion.source_ids):
+                        suggestion.answer = redact_public_text(suggestion.answer)
+                        return
                 case "embeddings", ModelEmbeddings() as embeddings:
                     if (
                         len(embeddings.vectors) == len(call.texts)
@@ -291,7 +315,10 @@ class Gateway:
 
     def _answer(
         self, call: ModelCall, context: PreparedContext, reply: ModelReply
-    ) -> tuple[RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer, float]:
+    ) -> tuple[
+        RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer | QuestionAnswerSuggestion,
+        float,
+    ]:
         match call.task, reply.output:
             case "risk_assessment", ModelRisk() as output if context.knowledge and context.penalty:
                 return assess_risk(
@@ -301,6 +328,8 @@ class Gateway:
                 return EmbeddingAnswer(
                     vectors=output.vectors, source_ids=list(range(1, len(call.texts) + 1))
                 ), 1.0
+            case "question_answer", QuestionAnswerSuggestion() as output:
+                return output, output.confidence
             case ("vision" | "document_draft") as kind, ModelText() as output:
                 human_reason = (
                     "unclear_requirements" if output.confidence < self._confidence_floor else None

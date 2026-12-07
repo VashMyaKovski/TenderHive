@@ -377,6 +377,16 @@ button.primary:not(:disabled):hover { background: #194f8b; }
 }
 .demo-timeline summary { cursor: pointer; color: var(--accent); }
 .message-heading time { flex: none; font-size: 13px; }
+.question-suggestion {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-left: 3px solid var(--accent);
+    background: #f6f8fb;
+    border-radius: 4px;
+}
+.question-suggestion p { margin: 4px 0; }
+.deferred-questions { margin-top: 12px; }
+.deferred-questions summary { cursor: pointer; color: var(--accent); }
 
 @media (max-width: 760px) {
     .dashboard-columns, .detail-columns { grid-template-columns: minmax(0, 1fr); }

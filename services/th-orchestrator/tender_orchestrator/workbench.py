@@ -1,12 +1,12 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -23,6 +23,13 @@ from contracts.models import Contract
 from tender_orchestrator.db import Database
 from tender_orchestrator.models import ReviewCard
 from tender_orchestrator.mvp_flow import run_mvp
+from tender_orchestrator.question_policy import question_roles
+from tender_orchestrator.question_suggestions import (
+    Suggestion,
+    SuggestionUnavailable,
+    model_suggestion,
+    rule_suggestion,
+)
 from tender_orchestrator.workbench_extraction import confirm
 from tender_orchestrator.workbench_flow import Run, WorkbenchSettings, new_run, work_run
 from tender_orchestrator.workbench_inputs import (
@@ -107,6 +114,16 @@ class RetryRoleInput(Contract):
         str,
         StringConstraints(pattern=r"^(extraction|legal|resource|estimate|supply|risk|document)$"),
     ]
+
+
+class SuggestQuestionInput(Contract):
+    actor_role: Literal["LAWYER", "SPECIALIST"] = "SPECIALIST"
+
+
+def _can_answer(question: Mapping[str, object], actor_role: str) -> bool:
+    if question.get("audience") == "LAWYER":
+        return actor_role == "LAWYER"
+    return actor_role == "SPECIALIST"
 
 
 def create_app(settings: WorkbenchSettings) -> FastAPI:
@@ -411,8 +428,11 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
         question["skipped_at" if body.skip_for_test else "answered_at"] = datetime.now(
             UTC
         ).isoformat()
-        role = str(question.get("role", ""))
-        if any(item.get("role") == role and item.get("status") == "OPEN" for item in run.questions):
+        roles = set(question_roles(question))
+        if any(
+            set(question_roles(item)) & roles and item.get("status") == "OPEN"
+            for item in run.questions
+        ):
             await run.checkpoint()
             return present(run)
         dependencies = {
@@ -424,25 +444,63 @@ def create_app(settings: WorkbenchSettings) -> FastAPI:
             "risk": {"risk", "document"},
             "document": {"document"},
         }
-        affected_roles = dependencies.get(role, {role})
+        affected_roles: set[str] = set()
+        for role in roles:
+            affected_roles |= dependencies.get(role, {role})
         answered_in_round = any(
-            item.get("role") == role
-            and item.get("status") == "ANSWERED"
+            item.get("status") == "ANSWERED"
+            and roles & set(question_roles(item))
             and item.get("round", 1) == question.get("round", 1)
             for item in run.questions
         )
         if body.skip_for_test and not answered_in_round:
-            affected_roles = affected_roles - {role}
+            affected_roles -= roles
         for affected in affected_roles:
             run.role_results.pop(affected, None)
             run.stage_errors.pop(affected, None)
         run.attempt += 1
-        if role in {"risk", "document"} and run.report is not None:
+        if roles & {"risk", "document"} and run.report is not None:
             run.report["preliminary"] = True
         else:
             run.report = None
         await launch(run)
         return present(run)
+
+    @app.post(
+        "/api/workbench/runs/{run_id}/questions/{question_id}/suggest",
+        dependencies=[Depends(_local_write)],
+    )
+    async def suggest_question(
+        request: Request,
+        question_id: UUID,
+        run: Annotated[Run, Depends(get_run)],
+    ) -> dict[str, object]:
+        body = await _body(request, SuggestQuestionInput, 1024)
+        question = next(
+            (item for item in run.questions if item.get("question_id") == str(question_id)),
+            None,
+        )
+        if question is None:
+            raise HTTPException(status_code=404, detail="Вопрос не найден.")
+        if not _can_answer(question, body.actor_role):
+            raise HTTPException(status_code=403, detail="Подсказка назначена другой роли.")
+        if question.get("status") != "OPEN":
+            raise HTTPException(status_code=409, detail="Вопрос уже закрыт или отложен.")
+        stored = question.get("suggestion")
+        if isinstance(stored, dict):
+            return {"question_id": str(question_id), **stored}
+        suggestion: Suggestion | None = rule_suggestion(run, question)
+        if suggestion is None:
+            try:
+                suggestion = await model_suggestion(settings, run, question)
+            except SuggestionUnavailable:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Подсказка недоступна. Ответьте вручную или повторите позже.",
+                ) from None
+        question["suggestion"] = suggestion.model_dump(mode="json")
+        await run.checkpoint()
+        return {"question_id": str(question_id), **suggestion.model_dump(mode="json")}
 
     @app.post(
         "/api/workbench/runs/{run_id}/retry",

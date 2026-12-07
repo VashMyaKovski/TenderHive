@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     prompt_version: Identifier = Field(
         validation_alias=AliasChoices("PROMPT_VERSION", "MODEL_GW_PROMPT_VERSION")
     )
+    suggestion_prompt_version: Identifier = Field(
+        validation_alias=AliasChoices(
+            "SUGGESTION_PROMPT_VERSION", "MODEL_GW_SUGGESTION_PROMPT_VERSION"
+        )
+    )
     postgres_dsn: SecretStr
     masking_key: SecretStr | None
     db_timeout_seconds: Annotated[int, Field(ge=2, le=60)]
@@ -185,6 +190,13 @@ class Settings(BaseSettings):
             raise ValueError("prompt version is unavailable")
         return version
 
+    @field_validator("suggestion_prompt_version")
+    @classmethod
+    def validate_suggestion_prompt_version(cls, version: str) -> str:
+        if version not in PROMPTS or "question_answer" not in PROMPTS[version]:
+            raise ValueError("suggestion prompt version is unavailable")
+        return version
+
     def models(self) -> dict[Task, str | None]:
         structured: tuple[Task, ...] = (
             "requirement_extraction",
@@ -192,6 +204,7 @@ class Settings(BaseSettings):
             "supply_matching",
             "risk_review",
             "report_narrative",
+            "question_answer",
         )
         if self.provider == "openrouter":
             return {

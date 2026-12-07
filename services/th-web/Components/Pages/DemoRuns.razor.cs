@@ -50,6 +50,9 @@ public partial class DemoRuns
     private bool noOwnStock;
     private decimal? budget, targetMargin;
     private readonly Dictionary<string, string> questionAnswers = [];
+    private readonly Dictionary<string, DemoQuestionSuggestionDto> questionSuggestions = [];
+    private readonly Dictionary<string, string> suggestionErrors = [];
+    private readonly HashSet<string> suggestingQuestions = [];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -87,6 +90,9 @@ public partial class DemoRuns
         confirmedDeliveryDate = null;
         requirementDrafts.Clear();
         questionAnswers.Clear();
+        questionSuggestions.Clear();
+        suggestionErrors.Clear();
+        suggestingQuestions.Clear();
         offerFiles.Clear();
         stockFiles.Clear();
         lotId = "uploaded-lot";
@@ -525,12 +531,65 @@ public partial class DemoRuns
             activeRunId(),
             new DemoAnswerInput(question.QuestionId, answer.Trim()), token);
         questionAnswers.Remove(question.QuestionId);
+        questionSuggestions.Remove(question.QuestionId);
+        suggestionErrors.Remove(question.QuestionId);
         if (!token.IsCancellationRequested)
         {
             runRevision++;
             SetRun(updated);
         }
     });
+
+    private async Task SuggestAnswerAsync(DemoQuestionDto question)
+    {
+        if (busy || suggestingQuestions.Contains(question.QuestionId))
+        {
+            return;
+        }
+
+        var token = page?.Token ?? CancellationToken.None;
+        suggestionErrors.Remove(question.QuestionId);
+        suggestingQuestions.Add(question.QuestionId);
+        try
+        {
+            var suggestion = await Gateway.SuggestDemoQuestionAsync(
+                activeRunId(),
+                question.QuestionId,
+                Session.Role == AppRole.Lawyer ? "LAWYER" : "SPECIALIST",
+                token);
+            if (!token.IsCancellationRequested)
+            {
+                questionSuggestions[question.QuestionId] = suggestion;
+                if (suggestion.Available && !string.IsNullOrWhiteSpace(suggestion.Answer))
+                {
+                    questionAnswers[question.QuestionId] = suggestion.Answer;
+                }
+            }
+        }
+        catch (GatewayException exception)
+        {
+            suggestionErrors[question.QuestionId] = exception.Message;
+            if (exception.StatusCode is (int)HttpStatusCode.Conflict or (int)HttpStatusCode.Gone)
+            {
+                await RefreshAsync(token);
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JSException)
+        {
+            suggestionErrors[question.QuestionId] = "Подсказка не получена. Попробуйте ещё раз.";
+        }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                suggestionErrors[question.QuestionId] = "Подсказка не получена вовремя. Попробуйте ещё раз.";
+            }
+        }
+        finally
+        {
+            suggestingQuestions.Remove(question.QuestionId);
+        }
+    }
 
     private async Task RetryRoleAsync(string role) => await RunActionAsync(async token =>
     {
@@ -611,6 +670,10 @@ public partial class DemoRuns
         foreach (var question in updated.Questions ?? [])
         {
             questionAnswers.TryAdd(question.QuestionId, string.Empty);
+            if (question.Suggestion is { } suggestion)
+            {
+                questionSuggestions[question.QuestionId] = suggestion;
+            }
         }
         if (run?.Card?.Id != updated.Card?.Id)
         {
@@ -782,6 +845,16 @@ public partial class DemoRuns
     private bool CanAnswer(DemoQuestionDto question) => question.Audience == "LAWYER"
         ? Session.Role == AppRole.Lawyer
         : Session.Role is AppRole.TenderSpecialist or AppRole.Procurement or AppRole.DepartmentHead;
+
+    private static string SuggestionOriginLabel(string? origin) => origin switch
+    {
+        "RULE" => "По правилам",
+        "MODEL" => "Модель",
+        _ => origin ?? string.Empty
+    };
+
+    private static string ConfidenceLabel(double? confidence) =>
+        confidence is { } value ? value.ToString("P0", DashboardCulture) : "не указана";
 
     private static IEnumerable<DemoRoleDto> RoleCards(DemoRunDto active)
     {

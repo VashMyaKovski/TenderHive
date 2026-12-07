@@ -14,6 +14,7 @@ type Task = Literal[
     "supply_matching",
     "risk_review",
     "report_narrative",
+    "question_answer",
 ]
 type Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$")
@@ -195,10 +196,34 @@ class StructuredAnswer(Contract):
     narrative: Annotated[str, StringConstraints(max_length=12000)] | None = None
 
 
+class QuestionAnswerSuggestion(Contract):
+    """A draft answer grounded in numbered evidence; never a final decision."""
+
+    kind: Literal["question_answer"] = "question_answer"
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, max_length=12_000)] = ""
+    confidence: Confidence
+    source_ids: Annotated[list[Annotated[int, Field(ge=1, strict=True)]], Field(max_length=24)] = (
+        Field(default_factory=list)
+    )
+    missing: Annotated[
+        list[
+            Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+        ],
+        Field(max_length=10),
+    ] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_answer(self) -> Self:
+        if not self.answer and not self.missing:
+            raise ValueError("an answer or missing data is required")
+        return self
+
+
 class InferenceResponse(Contract):
     job_id: UUID
     answer: Annotated[
-        RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer, Field(discriminator="kind")
+        RiskAnswer | TextAnswer | EmbeddingAnswer | StructuredAnswer | QuestionAnswerSuggestion,
+        Field(discriminator="kind"),
     ]
     confidence: Confidence
     model_version: Identifier
