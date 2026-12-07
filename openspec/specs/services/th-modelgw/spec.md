@@ -18,7 +18,7 @@
 - **THEN** сервис возвращает `code`, `message` и `trace_id`
 
 ### Requirement: Поддерживаемые задачи
-Шлюз SHALL поддерживать задачи `risk_assessment`, `document_draft`, `embeddings`, `vision`, `requirement_extraction`, `legal_review`, `supply_matching`, `risk_review` и `report_narrative`.
+Шлюз SHALL поддерживать задачи `risk_assessment`, `document_draft`, `embeddings`, `vision`, `requirement_extraction`, `legal_review`, `supply_matching`, `risk_review`, `report_narrative`, `question_answer` и `offer_summary`.
 
 #### Scenario: Отключённая задача
 - **WHEN** идентификатор модели для задачи пуст
@@ -108,11 +108,15 @@ Redis SHALL хранить проверенные ответы с TTL по кл�
 - **THEN** `MODEL_GW_REASONING_EFFORT` передаётся провайдеру; для NVIDIA этот параметр не отправляется
 
 ### Requirement: Версии промптов и миграции
-Миграция SHALL создавать схему `modelgw` и регистрировать неизменяемые версии промптов `v1` и `v3`, допуская повторный запуск; активная версия MUST выбираться настройкой.
+Миграция SHALL создавать схему `modelgw` и регистрировать неизменяемые версии промптов `v1`, `v3`, `v4` и `v5`, где `v4` содержит задачу `question_answer`, а `v5` — `offer_summary`, допуская повторный запуск; активная версия, версия подсказок и версия краткого отчёта MUST выбираться настройками.
 
 #### Scenario: Проверка готовности
 - **WHEN** вызывается `GET /readyz`
 - **THEN** сервис проверяет доступность журнала и активной версии промпта
+
+#### Scenario: Проверка версии подсказок
+- **WHEN** версия `v4` отсутствует в базе или отличается от кода
+- **THEN** проверка готовности завершается ошибкой
 
 ### Requirement: Совместимый маршрут
 `POST /api/v1/inference` SHALL сохранять прежний формат: без `trace_id` во входном теле и без поля `cached` в успешном ответе.
@@ -120,3 +124,52 @@ Redis SHALL хранить проверенные ответы с TTL по кл�
 #### Scenario: Старый клиент
 - **WHEN** клиент использует `/api/v1/inference`
 - **THEN** он получает ответ в прежней структуре
+
+### Requirement: Ответ на уточняющий вопрос
+Задача `question_answer` SHALL принимать вопрос, причину, роль и evidence, возвращать `answer`, `confidence`, `source_ids` и `missing`; ответ MUST опираться только на переданные источники, а при нехватке данных MUST возвращать `missing` без выдуманных значений.
+
+#### Scenario: Подтверждённый ответ
+- **WHEN** evidence содержит достаточные сведения для ответа
+- **THEN** ответ содержит текст, уверенность и только существующие `source_ids`
+
+#### Scenario: Недостаточно evidence
+- **WHEN** в evidence нет данных для ответа
+- **THEN** ответ содержит `missing` с перечнем недостающих сведений и не содержит выдуманных чисел, дат или имён
+
+#### Scenario: Ссылка на отсутствующий источник
+- **WHEN** модель возвращает `source_id`, которого нет во входном контексте
+- **THEN** ответ отклоняется как некорректный ответ провайдера
+
+#### Scenario: Запрещённый контекст
+- **WHEN** запрос `question_answer` содержит изображение, `knowledge` или `penalty`
+- **THEN** сервис возвращает `422` и не обращается к провайдеру
+
+#### Scenario: Маскирование
+- **WHEN** evidence содержит персональные, банковские, регистрационные, организационные или коммерческие данные
+- **THEN** применяются те же правила маскирования и проверки `unsafe_context`, что и для остальных задач
+
+### Requirement: Задача `offer_summary`
+Шлюз SHALL поддерживать задачу `offer_summary`, возвращающую `{kind, summary, conditions, next_steps, confidence}` и использующую отдельную модель `MODEL_GW_SUMMARY_MODEL` (алиас `OPENROUTER_SUMMARY_MODEL`).
+
+#### Scenario: Успешный краткий отчёт
+- **WHEN** `POST /api/v1/invoke` получает `task=offer_summary`, `prompt_version=v5` и 4–5 фрагментов `evidence_text`
+- **THEN** ответ содержит `kind=offer_summary`, связный `summary`, списки `conditions` и `next_steps`, а `confidence` совпадает с полем ответа
+
+#### Scenario: Модель summary не задана
+- **WHEN** `MODEL_GW_SUMMARY_MODEL` пуст
+- **THEN** для `offer_summary` используется основная chat-модель, а остальные задачи не меняются
+
+#### Scenario: Маскированное значение
+- **WHEN** модель возвращает `[REDACTED_...]` в `summary`, `conditions` или `next_steps`
+- **THEN** шлюз отвечает `invalid_provider_response`, и вызывающий сервис использует детерминированный fallback
+
+### Requirement: Промпт `v5`
+Шлюз SHALL регистрировать неизменяемую версию промптов `v5`, содержащую только `offer_summary`; `v1`–`v4` MUST оставаться неизменными. `MODEL_GW_SUMMARY_PROMPT_VERSION` выбирает версию, а `GET /readyz` проверяет её доступность.
+
+#### Scenario: Проверка готовности
+- **WHEN** вызывается `GET /readyz`
+- **THEN** проверяются активная версия, версия подсказок и версия краткого отчёта
+
+#### Scenario: Неподдерживаемая версия
+- **WHEN** запрос `offer_summary` указывает версию, отличную от `MODEL_GW_SUMMARY_PROMPT_VERSION`
+- **THEN** сервис возвращает `422 unsupported_prompt_version` до вызова провайдера
