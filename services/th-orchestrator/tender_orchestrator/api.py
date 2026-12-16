@@ -18,13 +18,14 @@ from psycopg_pool import AsyncConnectionPool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from contracts.models import Job
-from tender_orchestrator.agent import AgentClient
-from tender_orchestrator.application import Orchestrator
-from tender_orchestrator.artifacts import verify_package
 from tender_orchestrator.config import Settings
-from tender_orchestrator.db import Database, connection_info
-from tender_orchestrator.graph import RiskGraph
-from tender_orchestrator.models import (
+from tender_orchestrator.infrastructure.agent import AgentClient
+from tender_orchestrator.infrastructure.artifacts import verify_package
+from tender_orchestrator.infrastructure.db import Database, connection_info
+from tender_orchestrator.infrastructure.projections import Projections, run_projection
+from tender_orchestrator.workflow.application import Orchestrator
+from tender_orchestrator.workflow.graph import RiskGraph
+from tender_orchestrator.workflow.models import (
     ArtifactReceipt,
     Clock,
     DecisionRequest,
@@ -38,8 +39,7 @@ from tender_orchestrator.models import (
     StartJob,
     WorkflowError,
 )
-from tender_orchestrator.ports import RiskAgent
-from tender_orchestrator.projections import Projections, run_projection
+from tender_orchestrator.workflow.ports import RiskAgent
 
 _LOG = logging.getLogger("uvicorn.error.orchestrator")
 _ERROR_STATUS: dict[ErrorCode, int] = {

@@ -18,13 +18,19 @@ from starlette.types import Receive, Scope, Send
 
 from contracts.models import Artifact, HumanDecision, SolverResult, StopReason
 from contracts.risk_task_v1 import HumanReason, RiskResultV1, RiskTaskV1
-from tender_orchestrator.agent import AgentClient
 from tender_orchestrator.api import create_app
-from tender_orchestrator.application import Orchestrator
 from tender_orchestrator.config import ReviewerCredential, Settings
-from tender_orchestrator.db import Database, JobStore, connection_info, migrate, migration_scripts
-from tender_orchestrator.graph import RiskGraph
-from tender_orchestrator.models import (
+from tender_orchestrator.infrastructure.agent import AgentClient
+from tender_orchestrator.infrastructure.db import (
+    Database,
+    JobStore,
+    connection_info,
+    migrate,
+    migration_scripts,
+)
+from tender_orchestrator.workflow.application import Orchestrator
+from tender_orchestrator.workflow.graph import RiskGraph
+from tender_orchestrator.workflow.models import (
     RISK_REASONS,
     CachedPosition,
     Clock,
@@ -37,7 +43,7 @@ from tender_orchestrator.models import (
     Role,
     StartJob,
 )
-from tender_orchestrator.ports import RiskAgent, agent_error
+from tender_orchestrator.workflow.ports import RiskAgent, agent_error
 from tests.demo import JOBS_PATH, bearer
 
 LAWYER = "local-orchestrator-lawyer-token"

@@ -20,7 +20,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from contracts.agent_task import AgentResult, AgentTask
 from contracts.models import Artifact, Document, SolverResult
-from tender_orchestrator.models import JobView
+from tender_orchestrator.workflow.models import JobView
 
 _PUBLIC_NOTICE = (
     "https://www.bicotender.ru/ximiia/zakupka-xoziaistvennyx-tovarov-minsk-tender341041674.html"

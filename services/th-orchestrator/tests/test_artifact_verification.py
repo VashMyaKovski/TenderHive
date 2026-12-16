@@ -4,8 +4,8 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tender_orchestrator.artifacts import verify_package
-from tender_orchestrator.models import ArtifactReceipt
+from tender_orchestrator.infrastructure.artifacts import verify_package
+from tender_orchestrator.workflow.models import ArtifactReceipt
 
 
 @pytest.mark.parametrize("bad_checksum", [False, True])

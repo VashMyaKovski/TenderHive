@@ -9,12 +9,12 @@ from uuid import UUID
 
 from pydantic import JsonValue, ValidationError
 
-from modelgw.assessment import assess_risk
-from modelgw.context import PreparedContext, prepare_context
 from modelgw.errors import Failure, GatewayError
 from modelgw.journal import Invocation, InvocationResult, Journal
-from modelgw.privacy import redact_public_text
-from modelgw.prompts import system_prompt
+from modelgw.policy.assessment import assess_risk
+from modelgw.policy.context import PreparedContext, prepare_context
+from modelgw.policy.privacy import redact_public_text
+from modelgw.policy.prompts import system_prompt
 from modelgw.schemas import (
     Contract,
     EmbeddingAnswer,

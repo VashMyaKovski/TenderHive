@@ -8,10 +8,10 @@ import pytest
 from cryptography.fernet import Fernet
 from psycopg import AsyncConnection
 
-from modelgw.context import Replacement
 from modelgw.errors import Failure, GatewayError
+from modelgw.infrastructure.postgres import PostgresJournal
 from modelgw.journal import Invocation, InvocationResult
-from modelgw.postgres import PostgresJournal
+from modelgw.policy.context import Replacement
 
 
 async def test_journal_requires_a_cipher_to_persist_replacements(

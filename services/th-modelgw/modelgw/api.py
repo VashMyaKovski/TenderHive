@@ -17,11 +17,12 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
 from modelgw.application import Gateway
-from modelgw.cache import RedisCache
 from modelgw.config import Settings
 from modelgw.errors import Failure, GatewayError
-from modelgw.postgres import PostgresJournal
-from modelgw.provider import OpenAICompatibleProvider
+from modelgw.infrastructure.cache import RedisCache
+from modelgw.infrastructure.postgres import PostgresJournal
+from modelgw.infrastructure.provider import OpenAICompatibleProvider
+from modelgw.infrastructure.telemetry import traced_inference, tracer_provider
 from modelgw.schemas import (
     InferenceRequest,
     InferenceResponse,
@@ -30,7 +31,6 @@ from modelgw.schemas import (
     ProviderReason,
     UnavailableResponse,
 )
-from modelgw.telemetry import traced_inference, tracer_provider
 
 _LOG = logging.getLogger("uvicorn.error.modelgw")
 _STATUS = {

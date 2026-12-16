@@ -8,7 +8,12 @@ import uvicorn
 
 from tender_orchestrator.api import create_app
 from tender_orchestrator.config import Settings
-from tender_orchestrator.db import Database, connection_info, migrate, migration_scripts
+from tender_orchestrator.infrastructure.db import (
+    Database,
+    connection_info,
+    migrate,
+    migration_scripts,
+)
 
 
 def main() -> None:

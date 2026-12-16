@@ -7,10 +7,10 @@ import pytest
 from PIL import Image, PngImagePlugin
 from pydantic import ValidationError
 
-from modelgw.assessment import assess_risk
-from modelgw.context import prepare_context
 from modelgw.errors import Failure, GatewayError
-from modelgw.privacy import redact_public_text
+from modelgw.policy.assessment import assess_risk
+from modelgw.policy.context import prepare_context
+from modelgw.policy.privacy import redact_public_text
 from modelgw.schemas import (
     InferenceRequest,
     Knowledge,

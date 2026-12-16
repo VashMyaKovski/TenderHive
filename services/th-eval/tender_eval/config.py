@@ -6,7 +6,7 @@ from psycopg.conninfo import conninfo_to_dict
 from pydantic import Field, HttpUrl, IPvAnyAddress, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from tender_eval.cases import Version
+from tender_eval.evaluation.cases import Version
 
 
 class Settings(BaseSettings):

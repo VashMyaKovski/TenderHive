@@ -4,9 +4,9 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from tender_orchestrator.agent import AgentClient
-from tender_orchestrator.models import DecisionRequest, StartJob
-from tender_orchestrator.ports import AgentError
+from tender_orchestrator.infrastructure.agent import AgentClient
+from tender_orchestrator.workflow.models import DecisionRequest, StartJob
+from tender_orchestrator.workflow.ports import AgentError
 
 
 @pytest.mark.parametrize("field", ["job_id", "rules_version", "penalty_daily_percent"])

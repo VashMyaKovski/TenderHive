@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from tender_orchestrator.csv_inputs import parse_inventory, parse_offers
+from tender_orchestrator.workbench_components.csv_inputs import parse_inventory, parse_offers
 
 
 def test_inventory_preserves_source_and_decimal() -> None:

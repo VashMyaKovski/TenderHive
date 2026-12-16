@@ -23,10 +23,10 @@ from redis.asyncio import Redis
 
 from tender_integrations.application import IntakePolicy, Mailbox, MailIntake, OutboxRelay, repeat
 from tender_integrations.config import Settings
-from tender_integrations.mail import ExchangeMailbox, ImapMailbox
-from tender_integrations.messaging import KafkaPublisher, RedisDedup
-from tender_integrations.postgres import Postgres
-from tender_integrations.stubs import stub_server
+from tender_integrations.infrastructure.mail import ExchangeMailbox, ImapMailbox
+from tender_integrations.infrastructure.messaging import KafkaPublisher, RedisDedup
+from tender_integrations.infrastructure.postgres import Postgres
+from tender_integrations.infrastructure.stubs import stub_server
 
 _LOG = logging.getLogger(__name__)
 _BEARER = HTTPBearer(auto_error=False)

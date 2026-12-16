@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse
 from contracts.docintel_v1 import ErrorResponse, ExtractResponse
 from tender_docintel.application import ExtractionService
 from tender_docintel.config import Settings
-from tender_docintel.document_reader import DocumentReader
 from tender_docintel.errors import DocIntelError, ErrorCode
+from tender_docintel.infrastructure.rpc import GrpcCoreClient
 from tender_docintel.ports import CoreClient
-from tender_docintel.rpc import GrpcCoreClient
+from tender_docintel.processing.document_reader import DocumentReader
 
 _HTTP_STATUS: dict[ErrorCode, int] = {
     "UNSUPPORTED_FORMAT": 415,

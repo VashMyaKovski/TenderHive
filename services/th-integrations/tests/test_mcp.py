@@ -1,6 +1,6 @@
 from mcp import Client
 
-from tender_integrations.stubs import stub_server
+from tender_integrations.infrastructure.stubs import stub_server
 
 
 async def test_mcp_tools_advertise_and_return_structured_fixture_data() -> None:

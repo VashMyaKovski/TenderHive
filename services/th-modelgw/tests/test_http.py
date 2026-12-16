@@ -19,10 +19,10 @@ from pydantic import ValidationError
 from modelgw.api import create_app, gateway_for
 from modelgw.application import Gateway, ModelCall
 from modelgw.config import Settings
-from modelgw.context import Replacement
 from modelgw.errors import Failure, GatewayError
+from modelgw.infrastructure.provider import OpenAICompatibleProvider
 from modelgw.journal import Invocation, InvocationResult
-from modelgw.provider import OpenAICompatibleProvider
+from modelgw.policy.context import Replacement
 
 PATH = "/api/v1/inference"
 INVOKE_PATH = "/api/v1/invoke"

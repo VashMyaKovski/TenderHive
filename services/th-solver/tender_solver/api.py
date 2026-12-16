@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
+from contracts.models import SolverResult
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -16,11 +17,10 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from contracts.models import SolverResult
 from tender_solver.config import Settings
-from tender_solver.models import SolveRequest
-from tender_solver.rules import solve
-from tender_solver.storage import TraceStore
+from tender_solver.engine.models import SolveRequest
+from tender_solver.engine.rules import solve
+from tender_solver.infrastructure.storage import TraceStore
 
 _LOG = logging.getLogger("uvicorn.error.tender_solver")
 

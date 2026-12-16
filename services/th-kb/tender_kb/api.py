@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from tender_kb.application import Knowledge
-from tender_kb.dependencies import EVAL_HEADER
 from tender_kb.domain import (
     Conflict,
     Context,
@@ -22,6 +21,7 @@ from tender_kb.domain import (
     VersionResult,
     VersionUpload,
 )
+from tender_kb.infrastructure.dependencies import EVAL_HEADER
 
 _LOG = logging.getLogger(__name__)
 

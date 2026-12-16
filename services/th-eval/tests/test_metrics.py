@@ -6,11 +6,17 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 
-from tender_eval.cases import DatasetError, RiskLevel
-from tender_eval.metrics import summarize
-from tender_eval.report import RunManifest, build_report, compare_reports, read_report, write_report
-from tender_eval.runner import Observation, Prediction
-from tender_eval.telemetry import publish_metrics
+from tender_eval.evaluation.cases import DatasetError, RiskLevel
+from tender_eval.evaluation.metrics import summarize
+from tender_eval.evaluation.report import (
+    RunManifest,
+    build_report,
+    compare_reports,
+    read_report,
+    write_report,
+)
+from tender_eval.evaluation.runner import Observation, Prediction
+from tender_eval.infrastructure.telemetry import publish_metrics
 
 
 def observation(

@@ -1,11 +1,11 @@
 from typing import Literal
 
-from tender_eval.cases import Dataset, DatasetError, RiskExpectation, Stratum
 from tender_eval.config import Settings
-from tender_eval.execution import execute
-from tender_eval.metrics import Summary
-from tender_eval.report import Mode, compare_knowledge_reports, compare_reports
-from tender_eval.run_models import (
+from tender_eval.evaluation.cases import Dataset, DatasetError, RiskExpectation, Stratum
+from tender_eval.evaluation.execution import execute
+from tender_eval.evaluation.metrics import Summary
+from tender_eval.evaluation.report import Mode, compare_knowledge_reports, compare_reports
+from tender_eval.evaluation.run_models import (
     Curves,
     Regression,
     RunMetrics,
@@ -14,7 +14,7 @@ from tender_eval.run_models import (
     Target,
     TargetResult,
 )
-from tender_eval.runner import Observation
+from tender_eval.evaluation.runner import Observation
 
 
 def _metrics(summary: Summary) -> RunMetrics:

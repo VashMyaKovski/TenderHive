@@ -1,8 +1,8 @@
 from uuid import uuid4
 
-from tender_docintel.document_reader import ParsedTable, ParsedTableRow
 from tender_docintel.models import DocumentBlock
-from tender_docintel.tables import assess_tables
+from tender_docintel.processing.document_reader import ParsedTable, ParsedTableRow
+from tender_docintel.processing.tables import assess_tables
 
 
 def table_row(index: int, cells: list[str]) -> ParsedTableRow:

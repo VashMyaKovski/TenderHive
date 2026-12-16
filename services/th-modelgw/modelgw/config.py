@@ -15,7 +15,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from modelgw.prompts import PROMPTS
+from modelgw.policy.prompts import PROMPTS
 from modelgw.schemas import Identifier, Task
 
 _PROVIDER_ENDPOINTS = {

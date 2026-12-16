@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from tender_orchestrator.models import StartJob
+from tender_orchestrator.workflow.models import StartJob
 from tests.demo import demo_request
 
 

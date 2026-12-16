@@ -12,7 +12,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from tender_orchestrator.models import Reviewer, Role
+from tender_orchestrator.workflow.models import Reviewer, Role
 
 type Name = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 type Token = Annotated[SecretStr, Field(min_length=24)]

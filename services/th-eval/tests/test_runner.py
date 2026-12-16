@@ -5,10 +5,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tender_eval.cases import DatasetError, load_dataset
-from tender_eval.fixtures import load_fixtures
-from tender_eval.gateway import HttpGateway
-from tender_eval.runner import run_cases
+from tender_eval.evaluation.cases import DatasetError, load_dataset
+from tender_eval.evaluation.runner import run_cases
+from tender_eval.infrastructure.fixtures import load_fixtures
+from tender_eval.infrastructure.gateway import HttpGateway
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = ROOT / "datasets" / "risk-v1.jsonl"

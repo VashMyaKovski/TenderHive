@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from redis.asyncio import Redis
 
-from tender_agents.ledger import RedisRiskLedger
+from tender_agents.infrastructure.ledger import RedisRiskLedger
 
 
 async def test_reservations_are_shared_and_only_owner_can_record() -> None:

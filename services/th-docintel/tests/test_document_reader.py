@@ -6,8 +6,8 @@ import pytest
 from docx import Document as WordDocument
 from PIL import Image
 
-from tender_docintel.document_reader import DocumentReader
 from tender_docintel.errors import DocIntelError
+from tender_docintel.processing.document_reader import DocumentReader
 
 
 def reader(*, text_layer_min_chars: int = 20, chunk_size: int = 12000) -> DocumentReader:

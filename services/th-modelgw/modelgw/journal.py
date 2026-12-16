@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
-from modelgw.context import Replacement
+from modelgw.policy.context import Replacement
 from modelgw.schemas import Task
 
 

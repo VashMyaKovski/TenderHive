@@ -6,8 +6,8 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import Field, HttpUrl, JsonValue, model_validator
 
-from tender_eval.cases import Contract, Version
 from tender_eval.config import ApiSettings
+from tender_eval.evaluation.cases import Contract, Version
 
 
 class Expected(Contract):

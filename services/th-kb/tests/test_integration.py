@@ -13,10 +13,15 @@ from redis.asyncio import Redis
 from tender_kb.api import create_app
 from tender_kb.application import Knowledge
 from tender_kb.config import Settings
-from tender_kb.dependencies import EVAL_HEADER, FixtureEmbeddings, HttpGate, RedisContextCache
 from tender_kb.domain import EvalRequest, canonical_json
-from tender_kb.postgres import Postgres
-from tender_kb.projections import Neo4jGraph, QdrantCorpus
+from tender_kb.infrastructure.dependencies import (
+    EVAL_HEADER,
+    FixtureEmbeddings,
+    HttpGate,
+    RedisContextCache,
+)
+from tender_kb.infrastructure.postgres import Postgres
+from tender_kb.infrastructure.projections import Neo4jGraph, QdrantCorpus
 
 
 class IntegrationSettings(BaseSettings):

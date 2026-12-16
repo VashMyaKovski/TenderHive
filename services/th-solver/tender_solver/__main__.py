@@ -6,7 +6,7 @@ import uvicorn
 
 from tender_solver.api import create_app
 from tender_solver.config import Settings
-from tender_solver.storage import TraceStore
+from tender_solver.infrastructure.storage import TraceStore
 
 
 def main() -> None:

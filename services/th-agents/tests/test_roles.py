@@ -14,10 +14,10 @@ from pypdf import PdfReader
 
 from contracts.agent_task import AgentResult, AgentRole, EvidenceItem, LegalAgentTask
 from contracts.models import Artifact
-from tender_agents.artifacts import MIME_TYPES
 from tender_agents.demo import send
-from tender_agents.gateway import ModelGateway
-from tender_agents.roles import analyze
+from tender_agents.infrastructure.artifacts import MIME_TYPES
+from tender_agents.infrastructure.gateway import ModelGateway
+from tender_agents.workflow.roles import analyze
 from tests.test_a2a import ORIGIN, TEST_ARTIFACT_TOKEN, MemoryLedger, agent
 
 _SOURCE = {"url": "https://example.invalid/tenders/9", "locator": "Schedule A, row 2"}

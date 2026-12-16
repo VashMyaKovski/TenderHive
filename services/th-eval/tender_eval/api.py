@@ -10,12 +10,12 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
 from tender_eval.application import compare_saved_runs, evaluate_run
-from tender_eval.cases import DatasetError
 from tender_eval.config import ApiSettings
+from tender_eval.evaluation.cases import DatasetError
+from tender_eval.evaluation.run_models import ErrorResponse, RunRequest, RunResult
+from tender_eval.infrastructure.storage import RunInProgress, Store
+from tender_eval.infrastructure.telemetry import publish_metrics
 from tender_eval.knowledge import router_for
-from tender_eval.run_models import ErrorResponse, RunRequest, RunResult
-from tender_eval.storage import RunInProgress, Store
-from tender_eval.telemetry import publish_metrics
 
 _LOG = logging.getLogger(__name__)
 _TRACE_HEADER = "X-Trace-Id"

@@ -3,6 +3,9 @@
 !contracts/__init__.py
 !contracts/models.py
 !contracts/risk_task_v1.py
+!contracts/agent_task.py
+!contracts/docintel_v1.py
+!contracts/csv_v1.py
 !services/
 !services/th-agents/
 !services/th-agents/examples/
@@ -11,8 +14,13 @@
 !services/th-orchestrator/pyproject.toml
 !services/th-orchestrator/uv.lock
 !services/th-orchestrator/tender_orchestrator/
+!services/th-orchestrator/tender_orchestrator/workflow/
+!services/th-orchestrator/tender_orchestrator/infrastructure/
+!services/th-orchestrator/tender_orchestrator/workbench_components/
 !services/th-orchestrator/tender_orchestrator/**/*.py
 !services/th-orchestrator/tender_orchestrator/migrations/
 !services/th-orchestrator/tender_orchestrator/migrations/*.sql
+!services/th-orchestrator/tender_orchestrator/web_static/
+!services/th-orchestrator/tender_orchestrator/web_static/*
 !services/th-orchestrator/tests/
 !services/th-orchestrator/tests/*.py

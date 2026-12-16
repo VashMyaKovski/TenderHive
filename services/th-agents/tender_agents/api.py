@@ -42,12 +42,12 @@ from contracts.agent_task import (
     TypedAgentTask,
 )
 from contracts.risk_task_v1 import RiskFailureV1, RiskResultV1, RiskTaskV1
-from tender_agents.artifacts import MIME_TYPES, ArtifactStore, FileExtension
-from tender_agents.assessment import Assessment
-from tender_agents.completions import publish_completions
 from tender_agents.config import Settings
-from tender_agents.gateway import GatewayFailure, ModelGateway
-from tender_agents.ledger import RedisRiskLedger, RiskLedger
+from tender_agents.infrastructure.artifacts import MIME_TYPES, ArtifactStore, FileExtension
+from tender_agents.infrastructure.completions import publish_completions
+from tender_agents.infrastructure.gateway import GatewayFailure, ModelGateway
+from tender_agents.infrastructure.ledger import RedisRiskLedger, RiskLedger
+from tender_agents.workflow.assessment import Assessment
 
 _LOG = logging.getLogger("uvicorn.error.tender_agents")
 _RPC_PATH = "/a2a"

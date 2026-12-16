@@ -10,10 +10,10 @@ from pydantic import ValidationError
 
 from tender_eval.api import create_app
 from tender_eval.application import compare_saved_runs, evaluate_run
-from tender_eval.cases import Dataset, DatasetError, load_dataset
 from tender_eval.config import ApiSettings
-from tender_eval.run_models import RunRequest
-from tender_eval.storage import Store
+from tender_eval.evaluation.cases import Dataset, DatasetError, load_dataset
+from tender_eval.evaluation.run_models import RunRequest
+from tender_eval.infrastructure.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 

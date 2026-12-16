@@ -3,7 +3,7 @@ import pytest
 
 from tender_integrations.config import ExchangeConfig
 from tender_integrations.domain import MailUnavailable
-from tender_integrations.mail import ExchangeMailbox
+from tender_integrations.infrastructure.mail import ExchangeMailbox
 
 
 def config() -> ExchangeConfig:

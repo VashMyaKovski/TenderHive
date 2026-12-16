@@ -20,19 +20,23 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
 from contracts.models import Contract
-from tender_orchestrator.db import Database
-from tender_orchestrator.models import ReviewCard
-from tender_orchestrator.mvp_flow import run_mvp
-from tender_orchestrator.question_policy import question_roles
-from tender_orchestrator.question_suggestions import (
+from tender_orchestrator.infrastructure.db import Database
+from tender_orchestrator.workbench_components.mvp_flow import run_mvp
+from tender_orchestrator.workbench_components.question_policy import question_roles
+from tender_orchestrator.workbench_components.question_suggestions import (
     Suggestion,
     SuggestionUnavailable,
     model_suggestion,
     rule_suggestion,
 )
-from tender_orchestrator.workbench_extraction import confirm
-from tender_orchestrator.workbench_flow import Run, WorkbenchSettings, new_run, work_run
-from tender_orchestrator.workbench_inputs import (
+from tender_orchestrator.workbench_components.workbench_extraction import confirm
+from tender_orchestrator.workbench_components.workbench_flow import (
+    Run,
+    WorkbenchSettings,
+    new_run,
+    work_run,
+)
+from tender_orchestrator.workbench_components.workbench_inputs import (
     MAX_BODY_BYTES,
     DecisionInput,
     ExtractionConfirmation,
@@ -42,7 +46,8 @@ from tender_orchestrator.workbench_inputs import (
     load_uploads,
     normalization_record,
 )
-from tender_orchestrator.workbench_store import WorkbenchStore
+from tender_orchestrator.workbench_components.workbench_store import WorkbenchStore
+from tender_orchestrator.workflow.models import ReviewCard
 
 _STATIC = Path(__file__).with_name("web_static")
 _FINISHED = {"done", "declined", "failed", "needs_clarification", "extraction_failed", "incomplete"}

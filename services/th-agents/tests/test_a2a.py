@@ -17,7 +17,7 @@ from contracts.risk_task_v1 import HumanReason, RiskFailureV1, RiskResultV1
 from tender_agents.api import create_app
 from tender_agents.config import Settings
 from tender_agents.demo import send
-from tender_agents.ledger import Claim, RiskLedger
+from tender_agents.infrastructure.ledger import Claim, RiskLedger
 from tests.gateway_stub import response_for
 
 ORIGIN = "http://agent.invalid"

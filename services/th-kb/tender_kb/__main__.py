@@ -12,16 +12,16 @@ from redis.asyncio import Redis
 from tender_kb.api import create_app
 from tender_kb.application import Knowledge
 from tender_kb.config import Settings
-from tender_kb.dependencies import (
+from tender_kb.domain import DependencyUnavailable
+from tender_kb.infrastructure.dependencies import (
     Embeddings,
     FixtureEmbeddings,
     GatewayEmbeddings,
     HttpGate,
     RedisContextCache,
 )
-from tender_kb.domain import DependencyUnavailable
-from tender_kb.postgres import Postgres
-from tender_kb.projections import Neo4jGraph, QdrantCorpus
+from tender_kb.infrastructure.postgres import Postgres
+from tender_kb.infrastructure.projections import Neo4jGraph, QdrantCorpus
 
 
 async def run(command: str, settings: Settings) -> None:

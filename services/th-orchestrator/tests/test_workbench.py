@@ -14,12 +14,15 @@ from pytest import MonkeyPatch, raises
 
 from contracts.agent_task import AgentResult, AgentRole
 from contracts.models import HumanDecision, Job, SolverResult
-from tender_orchestrator import mvp_flow, question_suggestions, workbench, workbench_flow
+from tender_orchestrator import workbench
 from tender_orchestrator.demo_flow import _pdf
-from tender_orchestrator.models import JobView, ReviewCard, SupplyConfirmation
-from tender_orchestrator.question_suggestions import Suggestion, SuggestionUnavailable
-from tender_orchestrator.workbench_flow import Run, WorkbenchSettings
-from tender_orchestrator.workbench_inputs import (
+from tender_orchestrator.workbench_components import mvp_flow, question_suggestions, workbench_flow
+from tender_orchestrator.workbench_components.question_suggestions import (
+    Suggestion,
+    SuggestionUnavailable,
+)
+from tender_orchestrator.workbench_components.workbench_flow import Run, WorkbenchSettings
+from tender_orchestrator.workbench_components.workbench_inputs import (
     DecisionInput,
     RunInput,
     has_readable_text,
@@ -27,6 +30,7 @@ from tender_orchestrator.workbench_inputs import (
     load_uploads,
     normalization_record,
 )
+from tender_orchestrator.workflow.models import JobView, ReviewCard, SupplyConfirmation
 
 
 def _incoming(name: str, data: bytes) -> dict[str, object]:

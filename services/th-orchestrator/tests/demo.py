@@ -7,7 +7,7 @@ from uuid import UUID, uuid4, uuid5
 import httpx
 
 from tender_orchestrator.config import Settings
-from tender_orchestrator.models import JobView, StartJob
+from tender_orchestrator.workflow.models import JobView, StartJob
 
 DEMO_PROFILE = "demo-profile"
 JOBS_PATH = "/api/v1/jobs"

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from tender_integrations.api import create_app
 from tender_integrations.config import Settings
-from tender_integrations.postgres import Postgres
+from tender_integrations.infrastructure.postgres import Postgres
 
 
 async def migrate(settings: Settings) -> None:

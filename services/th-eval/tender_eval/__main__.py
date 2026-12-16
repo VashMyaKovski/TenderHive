@@ -8,16 +8,16 @@ from uuid import uuid4
 import httpx
 from pydantic import ValidationError
 
-from tender_eval.cases import DatasetError, load_dataset
 from tender_eval.config import ApiSettings, Settings
-from tender_eval.execution import execute
-from tender_eval.report import (
+from tender_eval.evaluation.cases import DatasetError, load_dataset
+from tender_eval.evaluation.execution import execute
+from tender_eval.evaluation.report import (
     CacheProfile,
     compare_reports,
     read_report,
     write_report,
 )
-from tender_eval.telemetry import publish_metrics
+from tender_eval.infrastructure.telemetry import publish_metrics
 
 
 async def run(settings: Settings, live: bool, cache_profile: CacheProfile) -> int:
@@ -104,7 +104,7 @@ def api_command(command: str, settings: ApiSettings) -> int:
     import uvicorn
 
     from tender_eval.api import create_app
-    from tender_eval.storage import Store
+    from tender_eval.infrastructure.storage import Store
 
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     store = Store(settings.postgres_dsn.get_secret_value(), settings.database_timeout_seconds)

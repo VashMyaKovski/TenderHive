@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from tender_eval.cases import DatasetError, EvalCase, load_dataset
+from tender_eval.evaluation.cases import DatasetError, EvalCase, load_dataset
 
 DATASET = Path(__file__).resolve().parents[1] / "datasets" / "risk-v1.jsonl"
 

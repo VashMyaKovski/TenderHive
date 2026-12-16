@@ -3,8 +3,8 @@ import json
 import httpx
 import pytest
 
-from tender_kb.dependencies import EVAL_HEADER, GatewayEmbeddings, HttpGate
 from tender_kb.domain import DependencyUnavailable, EvalRequest
+from tender_kb.infrastructure.dependencies import EVAL_HEADER, GatewayEmbeddings, HttpGate
 
 
 async def test_gate_preserves_version_and_baseline_and_validates_boolean() -> None:

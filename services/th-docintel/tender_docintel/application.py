@@ -16,12 +16,12 @@ from contracts.docintel_v1 import (
     TextBlock,
 )
 from tender_docintel.config import Settings
-from tender_docintel.document_reader import DocumentReader
 from tender_docintel.errors import DocIntelError
 from tender_docintel.models import DocumentBlock
 from tender_docintel.ports import CoreClient
+from tender_docintel.processing.document_reader import DocumentReader
+from tender_docintel.processing.tables import assess_tables
 from tender_docintel.proto import docintel_pb2 as pb
-from tender_docintel.tables import assess_tables
 
 _REQUIREMENT_KINDS: dict[str, RequirementKind] = {
     value: value
